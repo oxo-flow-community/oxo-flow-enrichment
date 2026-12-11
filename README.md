@@ -17,11 +17,9 @@ and reproducibility exports (configs/ and envs/).
 
 ### 1. Install oxo-flow
 
-Requires oxo-flow > 0.16.0 for the optional `.txt` gene-set features (they
-rely on the empty-product `expand_inputs` fix in 0.16.1+, [#254](https://github.com/Traitome/oxo-flow/pull/254));
-the default plan also runs on 0.16.0. The `report` annotations require
-0.17.0+ (older engines ignore them). The recommended way is the prebuilt
-release binary:
+Requires oxo-flow 0.11.0+ (`min_version` in `main.oxoflow`); the `report`
+annotations require 0.17.0+ (older engines ignore them). The recommended way
+is the prebuilt release binary:
 
 ```bash
 curl -fL -o oxo-flow.tar.gz \
@@ -67,18 +65,10 @@ and `test/resources/`, so `oxo-flow run main.oxoflow` works out of the box):
   annotation table (`rcistarget_motif_annot`), exactly as upstream. Leave
   both empty (`""`, the default) and the RcisTarget rules (analysis, plot,
   aggregate, visualize) are skipped; set both and they run on each region
-  set's mapped genes (`GREAT/genes.txt`) and on every `.txt` gene set in
-  `config.txt_gene_sets` (raw gene lists, one gene per line, as upstream's
-  annotation rows ending in `.txt`): point `txt_gene_set_dir` at the
-  directory holding `{gene_set}.txt` files plus the shared background list
-  named by `txt_gene_set_background`. As upstream, `.txt`-set RcisTarget
-  results also fold into the group aggregate and the visualize summaries.
-- **ORA .txt gene sets (user-provided, optional)**: the same `.txt` gene
-  lists feed GSEApy ORA as upstream — with `txt_gene_sets` set, each
-  `{gene_set}.txt` (plus the shared background list) also runs through
-  `gene_ORA_GSEApy_{Azimuth_2023,Reactome}_txt` and its per-set plot, and
-  the `.txt`-set results fold into the ORA group aggregates as upstream;
-  unset (empty default) and no extra instances are planned.
+  set's mapped genes (`GREAT/genes.txt`). Upstream also fans these analyses
+  out over annotation rows ending in `.txt`; that branch is not ported
+  because oxo-flow 0.35 rejects a statically empty optional fan-out (E023)
+  and the default annotation declares no `.txt` rows (see Fidelity).
 
 **Compute** — up to 10 CPUs and 32 GB RAM per rule (defaults: 1 thread and
 32 GB per rule; the pycisTarget rule uses 10 threads as upstream). Set
@@ -97,7 +87,7 @@ backend, or mamba). No containers are used.
 # 1. install oxo-flow (see Requirements)
 # 2. prepare data (see test/fixtures/; region beds, ranked gene lists,
 #    databases, LOLA regionDB, pycisTarget context db + motif annotations,
-#    optional RcisTarget/ORA .txt gene sets + shared background gene list)
+#    RcisTarget rankings + motif annotations)
 # 3. preview the plan
 oxo-flow dry-run main.oxoflow
 # 4. run
@@ -132,16 +122,23 @@ exact ported state. Upstream attribution is retained in
 | region_gene_association_GREAT | `region_gene_association_GREAT` | bioconductor-rgreat 2.4.0 | identical command; uses the first database (Azimuth_2023) as upstream |
 | region_motif_enrichment_analysis_pycisTarget | `region_motif_enrichment_analysis_pycisTarget` | pycistarget 1.1 | command text verbatim (incl. upstream error-tolerance wrapper); threads=10 as upstream |
 | process_results_pycisTarget | `process_results_pycisTarget` | pycistarget 1.1 | identical command |
-| gene_motif_enrichment_analysis_RcisTarget | `gene_motif_enrichment_analysis_RcisTarget` (+ `_txt`) + plot/aggregate/visualize `*_RcisTarget_*` blocks | bioconductor-rcistarget 1.20.0 | identical command/logic; when-gated on the user-provided rankings feather + motif annotation (both `""` by default); fans over region sets (via GREAT `genes.txt`) and `.txt` gene sets (`config.txt_gene_sets`; zero instances when the default-empty list is unset, so the default plan is unchanged); the aggregate block gathers both region-set and `.txt`-set results (upstream `get_group_paths` union), so txt-set results reach the group visualize summaries |
-| gene_ORA_GSEApy | `gene_ORA_GSEApy_Azimuth_2023`, `gene_ORA_GSEApy_Reactome` (+ `_txt`) | gseapy 1.1.3 | identical command; fans over region sets (via GREAT `genes.txt`) and `.txt` gene sets (`config.txt_gene_sets`; zero instances when the default-empty list is unset, so the default plan is unchanged; shared background list follows the region-set convention) |
+| gene_motif_enrichment_analysis_RcisTarget | `gene_motif_enrichment_analysis_RcisTarget` + plot/aggregate/visualize `*_RcisTarget_*` blocks | bioconductor-rcistarget 1.20.0 | identical command/logic; when-gated on the user-provided rankings feather + motif annotation (both `""` by default); fans over region sets (via GREAT `genes.txt`); upstream's `.txt` annotation-row fan-out is not ported (see note below the table) |
+| gene_ORA_GSEApy | `gene_ORA_GSEApy_Azimuth_2023`, `gene_ORA_GSEApy_Reactome` | gseapy 1.1.3 | identical command; fans over region sets (via GREAT `genes.txt`); upstream's `.txt` annotation-row fan-out is not ported (see note below the table) |
 | gene_preranked_GSEApy | `gene_preranked_GSEApy_Azimuth_2023`, `gene_preranked_GSEApy_Reactome` | gseapy 1.1.3 | identical command |
-| plot_enrichment_result | `plot_enrichment_result_*` (12 blocks) | r-ggplot2 3.5.0, r-svglite 2.1.0 | identical command; upstream wildcard fan-out (tool × db × feature_set) baked as per-(tool,db) scatter blocks |
-| aggregate | `aggregate_*` (9 blocks) | pandas 1.1.4 / 1.5.3 | identical logic; upstream wildcards group/tool/db passed as CLI args; the ORA_GSEApy and RcisTarget blocks add a second `expand_inputs` fan over `config.txt_gene_sets` (upstream `get_group_paths` unions `.txt` gene sets into those aggregates; zero instances when the list is default-empty) |
+| plot_enrichment_result | `plot_enrichment_result_*` (9 blocks) | r-ggplot2 3.5.0, r-svglite 2.1.0 | identical command; upstream wildcard fan-out (tool × db × feature_set) baked as per-(tool,db) scatter blocks |
+| aggregate | `aggregate_*` (9 blocks) | pandas 1.1.4 / 1.5.3 | identical logic; upstream wildcards group/tool/db passed as CLI args; the per-group feature set list is gathered with `expand_inputs` (upstream `get_group_paths`) |
 | visualize | `visualize_*` (9 blocks) | r-ggplot2 3.5.0, r-pheatmap 1.0.12 | identical command/logic; `cluster_summary` config key kept as upstream numeric flag |
 | config_export | `config_export` | — | upstream dumps the in-memory config dict; the port copies `config/config.yaml` (effective-config mirror) |
 | annot_export | `annot_export` | — | identical command |
-| env_export | engine-native export: `oxo-flow report --versions-yml <file> main.oxoflow` | — | oxo-flow ≥ 0.17.0 exports an nf-core-style versions.yml derived statically from the declared `envs/*.yaml` pins (one entry per rule, 48 entries), diffed in CI to catch undeclared dependency drift — the runtime `conda env export` itself is a Snakemake housekeeping step, not analysis logic |
-| report rendering | `report` annotations (23 rules) | — | upstream's snakemake `report()` HTML book (figures embedded, categories/labels) has no oxo-flow equivalent; the caption half is ported as `report` annotations on all wrapped rules (needs oxo-flow 0.17.0+; rendered by the engine's rule-captions report section) |
+| env_export | engine-native export: `oxo-flow report --versions-yml <file> main.oxoflow` | — | oxo-flow ≥ 0.17.0 exports an nf-core-style versions.yml derived statically from the declared `envs/*.yaml` pins (one entry per rule, 42 entries), diffed in CI to catch undeclared dependency drift — the runtime `conda env export` itself is a Snakemake housekeeping step, not analysis logic |
+| report rendering | `report` annotations (20 rules) | — | upstream's snakemake `report()` HTML book (figures embedded, categories/labels) has no oxo-flow equivalent; the caption half is ported as `report` annotations on all wrapped rules (needs oxo-flow 0.17.0+; rendered by the engine's rule-captions report section) |
+
+Upstream annotation rows ending in `.txt` (raw gene lists analyzed by
+`gene_ORA_GSEApy` and `gene_motif_enrichment_analysis_RcisTarget`) are not
+ported: oxo-flow 0.35 rejects a statically empty optional fan-out
+(validation error E023) and has no conditional scatter/include, and the
+default annotation declares no `.txt` rows. The port's scope is the
+region-set fan-out; see `metadata.json` excluded items.
 
 Script ports: upstream scripts run inside snakemake's `snakemake@input/...`
 namespace; the port passes the same values as positional CLI arguments

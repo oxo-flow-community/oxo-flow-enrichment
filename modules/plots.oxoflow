@@ -1,13 +1,10 @@
 # Enrichment plots (upstream rule plot_enrichment_result).
 # One rule block per (tool, db); fan-out over feature sets (region sets for
-# region-based tools, ranked gene sets for preranked_GSEApy). Upstream plots
-# RcisTarget and ORA_GSEApy results over region sets and .txt gene sets; the
-# port does the same with twin blocks — region sets (config.region_sets) and
-# .txt gene sets (config.txt_gene_sets, zero instances when the
-# default-empty list is unset) — RcisTarget blocks when-gated on the
-# user-provided RcisTarget databases. Every rule carries the upstream
-# report() caption (workflow/report/enrichment_plot.rst) via the `report`
-# annotation, with the wildcards filled in from the block's static tool/db.
+# region-based tools, ranked gene sets for preranked_GSEApy). RcisTarget
+# blocks are when-gated on the user-provided RcisTarget databases. Every
+# rule carries the upstream report() caption (workflow/report/
+# enrichment_plot.rst) via the `report` annotation, with the wildcards
+# filled in from the block's static tool/db.
 
 [workflow]
 name = "oxo-flow-enrichment-plots"
@@ -102,24 +99,6 @@ values_from = "config.region_sets"
 conda = "envs/visualization.yaml"
 
 [[rules]]
-name = "plot_enrichment_result_RcisTarget_hg38_500bp_up_100bp_down_v10clust_txt"
-description = "Enrichment plot of RcisTarget results over .txt gene sets (hg38_500bp_up_100bp_down_v10clust)"
-when = 'config.rcistarget_db_hg38_500bp_up_100bp_down_v10clust != "" && config.rcistarget_motif_annot != ""'
-input = ["{config.result_path}/{gene_set}/RcisTarget/hg38_500bp_up_100bp_down_v10clust/{gene_set}_hg38_500bp_up_100bp_down_v10clust.csv"]
-output = ["{config.result_path}/{gene_set}/RcisTarget/hg38_500bp_up_100bp_down_v10clust/{gene_set}_hg38_500bp_up_100bp_down_v10clust.png"]
-shell = "Rscript scripts/enrichment_plot.R {input[0]} {output[0]} RcisTarget hg38_500bp_up_100bp_down_v10clust {gene_set} scripts/utils.R {config.cn_RcisTarget_top_n} {config.cn_RcisTarget_p_value} {config.cn_RcisTarget_adj_pvalue} {config.cn_RcisTarget_effect_size} {config.cn_RcisTarget_overlap} {config.cn_RcisTarget_term}"
-log = "logs/rules/plot_enrichment_result_RcisTarget_{gene_set}_hg38_500bp_up_100bp_down_v10clust.log"
-tags = ["plots", "RcisTarget"]
-report = "Top enrichment analysis results of the feature set in database hg38_500bp_up_100bp_down_v10clust using RcisTarget (.txt gene sets)."
-
-[rules.scatter]
-variable = "gene_set"
-values_from = "config.txt_gene_sets"
-
-[rules.environment]
-conda = "envs/visualization.yaml"
-
-[[rules]]
 name = "plot_enrichment_result_ORA_GSEApy_Azimuth_2023"
 description = "Enrichment plot of ORA_GSEApy results (Azimuth_2023)"
 input = ["{config.result_path}/{region_set}/ORA_GSEApy/Azimuth_2023/{region_set}_Azimuth_2023.csv"]
@@ -137,23 +116,6 @@ values_from = "config.region_sets"
 conda = "envs/visualization.yaml"
 
 [[rules]]
-name = "plot_enrichment_result_ORA_GSEApy_Azimuth_2023_txt"
-description = "Enrichment plot of ORA_GSEApy results over .txt gene sets (Azimuth_2023)"
-input = ["{config.result_path}/{gene_set}/ORA_GSEApy/Azimuth_2023/{gene_set}_Azimuth_2023.csv"]
-output = ["{config.result_path}/{gene_set}/ORA_GSEApy/Azimuth_2023/{gene_set}_Azimuth_2023.png"]
-shell = "Rscript scripts/enrichment_plot.R {input[0]} {output[0]} ORA_GSEApy Azimuth_2023 {gene_set} scripts/utils.R {config.cn_ORA_GSEApy_top_n} {config.cn_ORA_GSEApy_p_value} {config.cn_ORA_GSEApy_adj_pvalue} {config.cn_ORA_GSEApy_effect_size} {config.cn_ORA_GSEApy_overlap} {config.cn_ORA_GSEApy_term}"
-log = "logs/rules/plot_enrichment_result_ORA_GSEApy_{gene_set}_Azimuth_2023.log"
-tags = ["plots", "GSEApy", "ORA"]
-report = "Top enrichment analysis results of the feature set in database Azimuth_2023 using ORA_GSEApy (.txt gene sets)."
-
-[rules.scatter]
-variable = "gene_set"
-values_from = "config.txt_gene_sets"
-
-[rules.environment]
-conda = "envs/visualization.yaml"
-
-[[rules]]
 name = "plot_enrichment_result_ORA_GSEApy_Reactome"
 description = "Enrichment plot of ORA_GSEApy results (Reactome)"
 input = ["{config.result_path}/{region_set}/ORA_GSEApy/Reactome/{region_set}_Reactome.csv"]
@@ -166,23 +128,6 @@ report = "Top enrichment analysis results of the feature set in database Reactom
 [rules.scatter]
 variable = "region_set"
 values_from = "config.region_sets"
-
-[rules.environment]
-conda = "envs/visualization.yaml"
-
-[[rules]]
-name = "plot_enrichment_result_ORA_GSEApy_Reactome_txt"
-description = "Enrichment plot of ORA_GSEApy results over .txt gene sets (Reactome)"
-input = ["{config.result_path}/{gene_set}/ORA_GSEApy/Reactome/{gene_set}_Reactome.csv"]
-output = ["{config.result_path}/{gene_set}/ORA_GSEApy/Reactome/{gene_set}_Reactome.png"]
-shell = "Rscript scripts/enrichment_plot.R {input[0]} {output[0]} ORA_GSEApy Reactome {gene_set} scripts/utils.R {config.cn_ORA_GSEApy_top_n} {config.cn_ORA_GSEApy_p_value} {config.cn_ORA_GSEApy_adj_pvalue} {config.cn_ORA_GSEApy_effect_size} {config.cn_ORA_GSEApy_overlap} {config.cn_ORA_GSEApy_term}"
-log = "logs/rules/plot_enrichment_result_ORA_GSEApy_{gene_set}_Reactome.log"
-tags = ["plots", "GSEApy", "ORA"]
-report = "Top enrichment analysis results of the feature set in database Reactome using ORA_GSEApy (.txt gene sets)."
-
-[rules.scatter]
-variable = "gene_set"
-values_from = "config.txt_gene_sets"
 
 [rules.environment]
 conda = "envs/visualization.yaml"
