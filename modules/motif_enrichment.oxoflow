@@ -2,8 +2,11 @@
 # rules: region_motif_enrichment_analysis_pycisTarget,
 # process_results_pycisTarget) and gene TFBS motifs with RcisTarget
 # (upstream rule: gene_motif_enrichment_analysis_RcisTarget).
-# The pycisTarget command text is the upstream shell verbatim (incl. the
-# upstream error-tolerance wrapper that touches empty outputs and exits 0).
+# The pycisTarget command text matches upstream except for the deliberate
+# fail-closed deviation: upstream wraps the command in
+# `|| { echo ...; touch empty outputs; exit 0; }`, which lets a failed
+# pycisTarget masquerade as success downstream. The port lets the rule fail
+# with a nonzero exit and writes no empty outputs (see README Deviations).
 # Both branches are when-gated on user-provided databases, matching
 # upstream's "to skip you have to leave one database entry with an empty
 # path" convention. RcisTarget fans over region sets via the GREAT genes.txt
@@ -31,27 +34,23 @@ output = [
 ]
 when = 'config.pycistarget_db_hg38_screen_v10clust != "" && config.path_to_motif_annotations != ""'
 shell = """
-{
-    pycistarget cistarget \
-        --cistarget_db_fname {input[1]} \
-        --bed_fname {input[0]} \
-        --output_folder $(dirname {output[0]}) \
-        --fr_overlap_w_ctx_db {config.pycistarget_fraction_overlap_w_cistarget_database} \
-        --auc_threshold {config.pycistarget_auc_threshold} \
-        --nes_threshold {config.pycistarget_nes_threshold} \
-        --rank_threshold {config.pycistarget_rank_threshold} \
-        --path_to_motif_annotations {input[2]} \
-        --annotation_version {config.pycistarget_annotation_version} \
-        --annotations_to_use {config.pycistarget_annotations_to_use} \
-        --motif_similarity_fdr {config.pycistarget_motif_similarity_fdr} \
-        --orthologous_identity_threshold {config.pycistarget_orthologous_identity_threshold} \
-        --species {config.species} \
-        --name {region_set} \
-        --output_mode 'hdf5' \
-        --write_html
-} || {
-    echo "An error occurred during the region TFBS motif enrichment analysis using pycisTarget"; touch {output[0]} {output[1]}; exit 0;
-}
+pycistarget cistarget \
+    --cistarget_db_fname {input[1]} \
+    --bed_fname {input[0]} \
+    --output_folder $(dirname {output[0]}) \
+    --fr_overlap_w_ctx_db {config.pycistarget_fraction_overlap_w_cistarget_database} \
+    --auc_threshold {config.pycistarget_auc_threshold} \
+    --nes_threshold {config.pycistarget_nes_threshold} \
+    --rank_threshold {config.pycistarget_rank_threshold} \
+    --path_to_motif_annotations {input[2]} \
+    --annotation_version {config.pycistarget_annotation_version} \
+    --annotations_to_use {config.pycistarget_annotations_to_use} \
+    --motif_similarity_fdr {config.pycistarget_motif_similarity_fdr} \
+    --orthologous_identity_threshold {config.pycistarget_orthologous_identity_threshold} \
+    --species {config.species} \
+    --name {region_set} \
+    --output_mode 'hdf5' \
+    --write_html || { echo "ERROR: region TFBS motif enrichment (pycisTarget) failed for {region_set}; no outputs written (fail-closed; upstream error wrapper removed)" >&2; exit 1; }
 """
 log = "logs/rules/region_enrichment_analysis_pycisTarget_{region_set}_hg38_screen_v10clust.log"
 tags = ["pycisTarget", "motif-enrichment"]

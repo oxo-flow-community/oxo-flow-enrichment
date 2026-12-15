@@ -9,15 +9,26 @@
 [![CI](https://github.com/oxo-flow-community/oxo-flow-enrichment/actions/workflows/ci.yml/badge.svg)](https://github.com/oxo-flow-community/oxo-flow-enrichment/actions/workflows/ci.yml)
 [![License](https://img.shields.io/badge/license-Apache%202.0-blue.svg)](LICENSE)
 
-> ⇄ Official port of [`epigen/enrichment_analysis`](https://github.com/epigen/enrichment_analysis) @ `v3.0.1` — same tools, same versions, same commands. Part of the [oxo-flow-community catalog](https://oxo-flow-community.github.io/).
+> ⇄ Official port of [`epigen/enrichment_analysis`](https://github.com/epigen/enrichment_analysis) @ `v3.0.1` — same tools, same versions, same commands on the success path (see Deviations from upstream). Part of the [oxo-flow-community catalog](https://oxo-flow-community.github.io/).
 
-Run a complete region set and gene set enrichment analysis on your own data:
-region overlap enrichment (LOLA), genomic region enrichment of annotated terms
-(rGREAT), region TFBS motif enrichment (pycisTarget), gene TFBS motif
-enrichment (RcisTarget), and gene over-representation analysis (ORA) and
-preranked GSEA (GSEApy). Every tool applies its own multiple-test correction;
-the workflow then produces per-set enrichment plots, per-group summary plots,
-and reproducibility exports (configs/ and envs/).
+Run a complete region set and gene set enrichment analysis on the bundled
+Corces demo dataset: region overlap enrichment (LOLA), genomic region
+enrichment of annotated terms (rGREAT), region TFBS motif enrichment
+(pycisTarget), gene TFBS motif enrichment (RcisTarget), and gene
+over-representation analysis (ORA) and preranked GSEA (GSEApy). Every tool
+applies its own multiple-test correction; the workflow then produces per-set
+enrichment plots, per-group summary plots, and reproducibility exports
+(configs/ and envs/).
+
+> **Scope of the default graph (static blocks).** The rule graph is built from
+> static blocks for the demo's two feature-set groups (`ATAC`, `RNA`) and its
+> databases (`Azimuth_2023`, `Reactome`, `LOLACore`): group and database names
+> are baked into rule names, output paths and commands, and
+> `config/annotation.csv` is exported for reproducibility but is **not** read
+> to generate rules. Feature-set paths inside the existing group slots are
+> driven by `[config]`, but different groups or additional databases need
+> edits to the module blocks — see
+> [Adapting to your own data](#adapting-to-your-own-data-static-blocks).
 
 ## Installation
 
@@ -47,12 +58,20 @@ cd oxo-flow-enrichment
 ### 3. Requirements
 
 **Reference data** — the workflow consumes feature sets, not raw sequencing
-reads. Point the `[config]` keys in `main.oxoflow` at your own data (the
-defaults ship pointing at the small test kit committed under `test/data/`
-and `test/resources/`, so `oxo-flow run main.oxoflow` works out of the box):
+reads. The defaults ship pointing at the small test kit committed under
+`test/data/` and `test/resources/`, so `oxo-flow run main.oxoflow` works out
+of the box. The graph is static: `region_sets`/`rnk_sets` and their paths are
+`[config]` keys in `main.oxoflow`, while groups (`ATAC`, `RNA`) and databases
+(`Azimuth_2023`, `Reactome`, `LOLACore`) are fixed in the module rule blocks.
+Read [Adapting to your own data](#adapting-to-your-own-data-static-blocks)
+before substituting your own groups or databases.
 
-- `config/annotation.csv` — declares each feature set (region set or ranked
-  gene set), its file path, background, and group;
+- `config/annotation.csv` — the upstream annotation table, kept and exported
+  for reproducibility (`annot_export`) and documentation only. It is **not**
+  parsed to build the graph: the port derived the default feature sets,
+  groups and databases from it at port time and encoded them in `[config]`
+  and the module blocks, so editing `annotation.csv` alone does not change
+  the plan. Update it together with `[config]` for a faithful export.
 - region BED files, one per region set (e.g. `Bcell_open_regions.bed`), plus a
   background BED (e.g. `all_regions.bed`) — under `test/data/CorcesATAC/`;
 - ranked gene list CSVs, one per gene set (gene, score columns) — under
@@ -65,16 +84,22 @@ and `test/resources/`, so `oxo-flow run main.oxoflow` works out of the box):
   (`pycistarget_db_hg38_screen_v10clust`) and motif annotation table
   (`path_to_motif_annotations`) are databases you supply, exactly as
   upstream. Leave both empty (`""`, the default) and the five motif rules
-  are skipped; set both and they run.
+  are skipped; set both and they run. Sample input files for a local try-out
+  (`600regions_test.regions_vs_motifs.rankings.feather` and
+  `89_motifs_test.tbl`) are under `test/resources/enrichment_analysis/` and
+  are not enabled by default. The output directory/label remains
+  `hg38_screen_v10clust` regardless of the database path you supply.
 - **RcisTarget (user-provided)**: the gene-motif rankings feather
   (`rcistarget_db_hg38_500bp_up_100bp_down_v10clust`) and the motif-to-TF
   annotation table (`rcistarget_motif_annot`), exactly as upstream. Leave
   both empty (`""`, the default) and the RcisTarget rules (analysis, plot,
   aggregate, visualize) are skipped; set both and they run on each region
-  set's mapped genes (`GREAT/genes.txt`). Upstream also fans these analyses
-  out over annotation rows ending in `.txt`; that branch is not ported
-  because oxo-flow 0.35 rejects a statically empty optional fan-out (E023)
-  and the default annotation declares no `.txt` rows (see Fidelity).
+  set's mapped genes (`GREAT/genes.txt`). The output directory/label remains
+  `hg38_500bp_up_100bp_down_v10clust` regardless of the database path.
+  Upstream also fans these analyses out over annotation rows ending in
+  `.txt`; that branch is not ported because oxo-flow 0.35 rejects a
+  statically empty optional fan-out (E023) and the default annotation
+  declares no `.txt` rows (see Fidelity).
 
 **Compute** — up to 10 CPUs and 32 GB RAM per rule (defaults: 1 thread and
 32 GB per rule; the pycisTarget rule uses 10 threads as upstream). Set
@@ -91,9 +116,10 @@ backend, or mamba). No containers are used.
 
 ```bash
 # 1. install oxo-flow (see Requirements)
-# 2. prepare data (see test/fixtures/; region beds, ranked gene lists,
-#    databases, LOLA regionDB, pycisTarget context db + motif annotations,
-#    RcisTarget rankings + motif annotations)
+# 2. prepare data (defaults under test/data/ and test/resources/: region beds,
+#    ranked gene lists, databases, LOLA regionDB; optional pycisTarget sample
+#    db + motif annotations under test/resources/enrichment_analysis/;
+#    RcisTarget rankings + motif annotations are user-provided)
 # 3. preview the plan
 oxo-flow dry-run main.oxoflow
 # 4. run
@@ -108,6 +134,78 @@ significance thresholds. Upstream nested dicts are flattened into prefixed
 top-level keys (see the Fidelity section below); `config/config.yaml` mirrors
 the effective configuration and is exported verbatim to the result directory
 by the `config_export` rule.
+
+## Adapting to your own data (static blocks)
+
+The port encodes the default Corces demo path as **static rule blocks**; it
+does not dynamically fan out over `config/annotation.csv` or a database dict.
+Use this checklist to avoid silent no-ops when changing data.
+
+**What `[config]` controls (no module edits needed)**
+
+- Feature-set names and paths within the existing group slots: `region_beds`
+  (all `{region_set}.bed` files plus `{background_name}.bed` live in one
+  directory), `region_sets`, `all_region_sets`, `background_name`, `rnk_dir`,
+  `rnk_sets`. These drive per-feature-set rules, plots, aggregates and
+  summaries.
+- Database *file paths* inside the existing slots: `db_Azimuth_2023`,
+  `db_Reactome`, `lola_db_LOLACore`,
+  `pycistarget_db_hg38_screen_v10clust`, `path_to_motif_annotations`,
+  `rcistarget_db_hg38_500bp_up_100bp_down_v10clust`,
+  `rcistarget_motif_annot`. Replacing the file contents works; the database
+  labels embedded in output paths and CLI args stay fixed.
+- Parameters, thresholds, column names and caps (`pycistarget_*`,
+  `rcistarget_*`, `great_*`, `cn_*`, `adjp_th_*`, `top_terms_n`, caps,
+  `cluster_summary`, `project_name`, `genome`, `species`).
+
+**What is baked into static blocks (requires module edits)**
+
+- Groups `ATAC` and `RNA`: rule names, output directories/filenames, group
+  CLI arguments and `report` captions are hard-coded in the 9 `aggregate_*`
+  blocks (`modules/aggregate.oxoflow`) and the 9 `visualize_*` blocks
+  (`modules/visualize.oxoflow`) — e.g. `aggregate_LOLA_LOLACore_ATAC`,
+  `{config.result_path}/ATAC/...`, `--group ATAC`, `visualize_*_RNA`.
+  Changing the `group` column in `config/annotation.csv` does nothing.
+- Databases `Azimuth_2023`, `Reactome` and `LOLACore` (and the fixed
+  pycisTarget/RcisTarget labels): rule names, output/input paths and DB CLI
+  arguments are static in `modules/databases.oxoflow`,
+  `modules/region_enrichment.oxoflow`, `modules/gene_enrichment.oxoflow`,
+  `modules/motif_enrichment.oxoflow`, `modules/plots.oxoflow`,
+  `modules/aggregate.oxoflow` and `modules/visualize.oxoflow`. LOLA has only
+  the `LOLACore` block; GREAT/ORA/preranked each have `Azimuth_2023` +
+  `Reactome` blocks; `region_gene_association_GREAT` always uses
+  `Azimuth_2023`.
+- Feature-set *kinds*: region BEDs feed the region tools and mapped genes;
+  ranked CSV gene lists feed preranked GSEA. Rows ending in `.txt` are not
+  supported (see Fidelity).
+
+**Recipes**
+
+- *Replace data within the demo groups/databases*: update the paths/lists in
+  `[config]` (`region_beds`, `region_sets`, `all_region_sets`,
+  `background_name`, `rnk_dir`, `rnk_sets`, `db_*`, `lola_db_LOLACore`, ...),
+  mirror the values in `config/config.yaml` (the exported config copy;
+  `test/run.sh` asserts the mirror), update `config/annotation.csv` for the
+  export, then run `oxo-flow validate`, `lint`, and `dry-run` to inspect the
+  expanded plan.
+- *Rename or add a feature-set group*: copy the group's `aggregate_*` and
+  `visualize_*` blocks in `modules/aggregate.oxoflow` and
+  `modules/visualize.oxoflow`, replacing the rule-name suffix, output
+  directory/filenames, group CLI argument and `report` captions with the new
+  group name; add the group's feature sets to `config.region_sets` /
+  `config.rnk_sets` (with several groups at once, give each aggregate block
+  its own per-group list/config pattern — currently every aggregate block
+  expands over the full `region_sets`/`rnk_sets`). Add the BED/CSV files and
+  update `config/annotation.csv` and `config/config.yaml`.
+- *Add a database*: add a `prepare_databases_<DB>` block in
+  `modules/databases.oxoflow` for GSEApy JSON/GMT databases, copy every
+  per-database block for that tool family (GREAT, ORA, preranked, plots,
+  aggregate, visualize; LOLA only has `region_enrichment_analysis_LOLA` plus
+  plot/aggregate/visualize) with the new DB suffix, path and CLI argument,
+  and add the `db_*` config key/value (mirrored in `config/config.yaml`). For
+  pycisTarget/RcisTarget, point the existing config keys at new files or
+  edit the single block's labels/output paths to rename the database
+  dimension.
 
 ## Source
 
@@ -126,16 +224,16 @@ exact ported state. Upstream attribution is retained in
 | region_enrichment_analysis_LOLA | `region_enrichment_analysis_LOLA` | bioconductor-lola 1.32.0 | identical command; database fan-out baked as static block (1 default-path database) |
 | region_enrichment_analysis_GREAT | `region_enrichment_analysis_GREAT_Azimuth_2023`, `region_enrichment_analysis_GREAT_Reactome` | bioconductor-rgreat 2.4.0 | identical command; upstream `great_parameters` nested dict flattened into `great_*` config keys |
 | region_gene_association_GREAT | `region_gene_association_GREAT` | bioconductor-rgreat 2.4.0 | identical command; uses the first database (Azimuth_2023) as upstream |
-| region_motif_enrichment_analysis_pycisTarget | `region_motif_enrichment_analysis_pycisTarget` | pycistarget 1.1 | command text verbatim (incl. upstream error-tolerance wrapper); threads=10 as upstream |
-| process_results_pycisTarget | `process_results_pycisTarget` | pycistarget 1.1 | identical command |
-| gene_motif_enrichment_analysis_RcisTarget | `gene_motif_enrichment_analysis_RcisTarget` + plot/aggregate/visualize `*_RcisTarget_*` blocks | bioconductor-rcistarget 1.20.0 | identical command/logic; when-gated on the user-provided rankings feather + motif annotation (both `""` by default); fans over region sets (via GREAT `genes.txt`); upstream's `.txt` annotation-row fan-out is not ported (see note below the table) |
+| region_motif_enrichment_analysis_pycisTarget | `region_motif_enrichment_analysis_pycisTarget` | pycistarget 1.1 | identical command; upstream error-tolerance wrapper intentionally removed (the rule fails on error instead of touching empty outputs and exiting 0; see Deviations from upstream); threads=10 as upstream |
+| process_results_pycisTarget | `process_results_pycisTarget` | pycistarget 1.1 | identical command; fails closed on a 0-byte HDF5 instead of emitting silent empty CSVs (see Deviations from upstream) |
+| gene_motif_enrichment_analysis_RcisTarget | `gene_motif_enrichment_analysis_RcisTarget` + plot/aggregate/visualize `*_RcisTarget_*` blocks | bioconductor-rcistarget 1.20.0 | identical command/logic on success; when-gated on the user-provided rankings feather + motif annotation (both `""` by default); fans over region sets (via GREAT `genes.txt`); cisTarget exceptions fail the rule (see Deviations from upstream); upstream's `.txt` annotation-row fan-out is not ported (see note below the table) |
 | gene_ORA_GSEApy | `gene_ORA_GSEApy_Azimuth_2023`, `gene_ORA_GSEApy_Reactome` | gseapy 1.1.3 | identical command; fans over region sets (via GREAT `genes.txt`); upstream's `.txt` annotation-row fan-out is not ported (see note below the table) |
 | gene_preranked_GSEApy | `gene_preranked_GSEApy_Azimuth_2023`, `gene_preranked_GSEApy_Reactome` | gseapy 1.1.3 | identical command |
 | plot_enrichment_result | `plot_enrichment_result_*` (9 blocks) | r-ggplot2 3.5.0, r-svglite 2.1.0 | identical command; upstream wildcard fan-out (tool × db × feature_set) baked as per-(tool,db) scatter blocks |
 | aggregate | `aggregate_*` (9 blocks) | pandas 1.1.4 / 1.5.3 | identical logic; upstream wildcards group/tool/db passed as CLI args; the per-group feature set list is gathered with `expand_inputs` (upstream `get_group_paths`) |
 | visualize | `visualize_*` (9 blocks) | r-ggplot2 3.5.0, r-pheatmap 1.0.12 | identical command/logic; `cluster_summary` config key kept as upstream numeric flag |
-| config_export | `config_export` | — | upstream dumps the in-memory config dict; the port copies `config/config.yaml` (effective-config mirror) |
-| annot_export | `annot_export` | — | identical command |
+| config_export | `config_export` | — | upstream dumps the in-memory config dict; the port copies `config/config.yaml` (effective-config mirror asserted against `[config]` in `main.oxoflow` by `test/run.sh`) |
+| annot_export | `annot_export` | — | identical command; `config/annotation.csv` is exported for reproducibility but does not drive the rule graph (see Adapting to your own data) |
 | env_export | engine-native export: `oxo-flow report --versions-yml <file> main.oxoflow` | — | oxo-flow ≥ 0.17.0 exports an nf-core-style versions.yml derived statically from the declared `envs/*.yaml` pins (one entry per rule, 42 entries), diffed in CI to catch undeclared dependency drift — the runtime `conda env export` itself is a Snakemake housekeeping step, not analysis logic |
 | report rendering | `report` annotations (20 rules) | — | upstream's snakemake `report()` HTML book (figures embedded, categories/labels) has no oxo-flow equivalent; the caption half is ported as `report` annotations on all wrapped rules (needs oxo-flow 0.17.0+; rendered by the engine's rule-captions report section) |
 
@@ -146,9 +244,37 @@ ported: oxo-flow 0.35 rejects a statically empty optional fan-out
 default annotation declares no `.txt` rows. The port's scope is the
 region-set fan-out; see `metadata.json` excluded items.
 
+### Deviations from upstream
+
+- **pycisTarget failures are fail-closed.** Upstream wraps `pycistarget
+  cistarget` in `|| { echo ...; touch {hdf5} {html}; exit 0; }`, so a failing
+  tool leaves empty files that downstream `process_results_pycisTarget`,
+  plots, aggregates and summaries report as success. The port removes that
+  wrapper: the rule logs an error, exits nonzero, and writes no empty
+  outputs; `process_results_pycisTarget.py` also exits nonzero (writing no
+  CSVs) if handed a 0-byte HDF5. With pycisTarget left disabled (the
+  default), none of these rules run.
+- **RcisTarget cisTarget exceptions fail closed.** Upstream catches any error
+  from `cisTarget(...)`, prints diagnostics, creates an empty result file and
+  exits 0. The port prints the diagnostics to stderr and exits nonzero without
+  fabricating the result file. The explicit early exits for empty gene-set/
+  background files or zero query/ranking overlap are retained from upstream
+  as intentional empty-result paths (they print a message and create the
+  empty result; downstream message plots and empty aggregates handle it);
+  they are not used for tool errors.
+- **Static blocks instead of dynamic fan-out.** Upstream builds rules from
+  `annotation.csv` groups/feature sets and the local database dicts; the port
+  encodes the default demo's groups (`ATAC`, `RNA`) and databases
+  (`Azimuth_2023`, `Reactome`, `LOLACore`) as static blocks, and
+  `config/annotation.csv` is exported but does not drive the DAG. See
+  [Adapting to your own data](#adapting-to-your-own-data-static-blocks).
+- **`.txt` annotation rows are not ported** (see above and `metadata.json`
+  excluded items).
+
 Script ports: upstream scripts run inside snakemake's `snakemake@input/...`
 namespace; the port passes the same values as positional CLI arguments
-(`scripts/*`), keeping every analysis step and output byte-identical.
+(`scripts/*`), keeping every analysis step and success-path output
+byte-identical.
 `utils.R` is copied verbatim. Fidelity conventions: `{config.a.b}` nested
 access does not exist in oxo-flow — all upstream nested config dicts
 (`great_parameters`, `pycistarget_parameters`, `rcistarget_parameters`,
@@ -166,7 +292,11 @@ bash test/run.sh
 ```
 
 Runs `validate` + `lint` + `dry-run` against the released oxo-flow engine
-(requires the `OXO` environment variable or `oxo-flow` on `PATH`).
+(requires the `OXO` environment variable or `oxo-flow` on `PATH`) plus offline
+static checks (`test/check_static.py`): documentation/metadata claims and
+static-block scope, fixture paths/no duplicate fixtures, `config/config.yaml`
+mirror drift, pycisTarget/RcisTarget fail-closed semantics, and env pin
+coverage.
 
 ## License
 

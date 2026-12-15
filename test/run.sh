@@ -4,6 +4,10 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 OXO=${OXO:-oxo-flow}
+PYTHON=${PYTHON:-python3}
+
+echo "==> offline static checks (docs, mirror, fixtures, fail-closed, env pins)"
+"$PYTHON" test/check_static.py
 
 echo "==> validate"
 "$OXO" validate main.oxoflow

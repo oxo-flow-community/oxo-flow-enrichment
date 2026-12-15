@@ -2,7 +2,8 @@
 # Mirror of [config] in main.oxoflow; exported verbatim by the config_export
 # rule (upstream envs_export.smk rule config_export dumps the in-memory
 # config dict; this file is the oxo-flow equivalent, copied to
-# {result_path}/configs/ for reproducibility).
+# {result_path}/configs/ for reproducibility). Keep every key/value in sync
+# with [config] in main.oxoflow — test/run.sh asserts the mirror.
 # Upstream nested dicts (great_parameters, pycistarget_parameters,
 # column_names, adjp_th) are flattened into top-level keys, since oxo-flow
 # config substitution is flat (see README fidelity table).
