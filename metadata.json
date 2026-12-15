@@ -93,18 +93,19 @@
     "bioconductor-rtracklayer",
     "bioconductor-org.hs.eg.db"
   ],
-  "description": "Run a complete region set and gene set enrichment analysis on your own data: region overlap enrichment (LOLA), genomic region enrichment of annotated terms (rGREAT), region TFBS motif enrichment (pycisTarget), gene TFBS motif enrichment (RcisTarget), and gene over-representation analysis (ORA) and preranked GSEA (GSEApy). Every tool applies its own multiple-test correction; the workflow produces per-set enrichment plots, per-group summary plots, and reproducibility exports (configs/ and envs/). Official port of epigen/enrichment_analysis v3.0.1 with tool versions and commands pinned to the source.",
+  "description": "Run the region set and gene set enrichment analysis (LOLA, rGREAT, pycisTarget, RcisTarget, GSEApy ORA and preranked GSEA) on the bundled Corces demo dataset. The default rule graph is static blocks for the demo's two feature-set groups (ATAC, RNA) and databases (Azimuth_2023, Reactome, LOLACore): feature-set paths inside those group slots come from [config] in main.oxoflow, while different groups or additional databases require editing the module blocks; config/annotation.csv is exported for reproducibility but is not read to build the DAG. Every tool applies its own multiple-test correction; the workflow produces per-set enrichment plots, per-group summary plots, and reproducibility exports (configs/ and envs/). Official port of epigen/enrichment_analysis v3.0.1 with tool versions and commands pinned to the source.",
   "installation": {
     "engine": "oxo-flow >= 0.17.0 (report annotations; older engines ignore them; main.oxoflow declares min_version 0.11.0)",
-    "toolchain": "conda envs — pinned (conda/mamba at runtime; five environments declared in main.oxoflow, exact pins from upstream)",
+    "toolchain": "conda envs — pinned (conda/mamba at runtime; five environments declared in main.oxoflow, exact version pins: upstream pins plus pinned live-path additions)",
     "requirements": [
-      "annotation.csv declaring each feature set (region set or ranked gene set), its path, background, and group",
-      "region BED files, one per region set, plus a background BED (hg38)",
-      "ranked gene list CSVs, one per gene set (gene, score columns)",
-      "gene-set databases for GSEApy ORA: Azimuth_2023.json and ReactomePathways.gmt",
-      "LOLA region database for the genome of interest (e.g. LOLACore hg38)",
-      "pycisTarget cisTarget rankings (.feather) and motif annotation table",
-      "RcisTarget gene-motif rankings (.feather) and motif-to-TF annotation table (optional; both empty by default)",
+      "static-block scope: groups ATAC/RNA and databases Azimuth_2023/Reactome/LOLACore are baked into modules/*.oxoflow rule names, paths and commands; [config] keys in main.oxoflow drive feature-set paths/lists within those slots; changing groups or adding databases requires editing the module blocks (see README Adapting to your own data)",
+      "config/annotation.csv is exported for reproducibility (annot_export) but is not read to build the DAG; update it alongside [config] for a faithful export",
+      "region BED files, one per region set, plus a background BED (hg38), declared by [config] region_beds/region_sets/all_region_sets/background_name",
+      "ranked gene list CSVs, one per gene set (gene, score columns), declared by [config] rnk_dir/rnk_sets",
+      "gene-set databases for GSEApy ORA: Azimuth_2023.json and ReactomePathways.gmt (db_Azimuth_2023, db_Reactome)",
+      "LOLA region database for the genome of interest (e.g. LOLACore hg38; lola_db_LOLACore; label LOLACore is fixed)",
+      "pycisTarget cisTarget rankings (.feather) and motif annotation table (optional; both empty by default; output label hg38_screen_v10clust is fixed)",
+      "RcisTarget gene-motif rankings (.feather) and motif-to-TF annotation table (optional; both empty by default; output label hg38_500bp_up_100bp_down_v10clust is fixed)",
       "compute: up to 10 CPUs and 32 GB RAM per rule (defaults: 1 thread / 32 GB per rule; pycisTarget uses 10 threads as upstream)",
       "disk: modest — enrichment tables, per-set plots, and pycisTarget HDF5 outputs (a few GB)"
     ]

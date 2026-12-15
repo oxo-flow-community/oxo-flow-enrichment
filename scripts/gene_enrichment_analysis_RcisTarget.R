@@ -6,8 +6,11 @@
 # <genes> <background_genes> <database> <motif2tf> <result> <gene_set>
 # <motifAnnot_highConfCat(comma-joined)> <motifAnnot_lowConfCat(comma-joined)>
 # <nesThreshold> <aucMaxRank_factor> <geneErnMethod> <geneErnMaxRank> <cores>
-# RcisTarget's own empty-result handling is kept verbatim: it creates the
-# output file and exits 0 (upstream behavior).
+# Empty-input/zero-overlap early exits keep upstream's intentional
+# empty-result handling (create the output file and exit 0). Tool exceptions
+# are fail-closed instead: upstream's tryCatch error handler created an empty
+# result and exited 0; the port logs the diagnostics and exits 1 without
+# writing a result file (see README Deviations from upstream).
 
 # load libraries
 library("RcisTarget")
@@ -118,10 +121,9 @@ tryCatch({
   # save result table
   fwrite(as.data.frame(motifEnrichmentTable_wGenes), file = file.path(result_path), row.names = FALSE) # quote=FALSE
 }, error = function(e) {
-  print("An error occurred during the cisTarget analysis.")
+  message("ERROR: An error occurred during the cisTarget analysis.")
   overlap_percentage <- round(length(intersect(geneSets[[gene_set_name]], background)) / length(background) * 100, 2)
-  print(paste("Overlap between query and background gene set might be too high with ", overlap_percentage, "%."))
-  print(e)
-  file.create(result_path)
-  quit(save = "no", status = 0)
+  message(paste("Overlap between query and background gene set might be too high with ", overlap_percentage, "%."))
+  message(conditionMessage(e))
+  quit(save = "no", status = 1)
 })
