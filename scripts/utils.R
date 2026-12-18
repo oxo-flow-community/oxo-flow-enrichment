@@ -1,8 +1,94 @@
 ### Utility Functions
 
-# numeric overlap determination
-evaltext <- function(x){
-    return(eval(parse(text=x)))
+# parse overlap values without eval(parse())
+# GSEApy reports ORA `Overlap` and preranked `Tag` as "k/n" strings
+# (k = overlapping / leading-edge genes, n = gene-set size); other tools
+# report a numeric overlap count. Parse numerator and denominator explicitly
+# and return the numerator count k for plotting/ranking (same count scale as
+# LOLA support / GREAT observed hits / motif hits), plus denominator and ratio.
+parse_overlap_values <- function(x){
+    if (is.numeric(x)){
+        x_num <- as.numeric(x)
+        return(list(
+            count = x_num,
+            denominator = rep(NA_real_, length(x_num)),
+            ratio = rep(NA_real_, length(x_num))
+        ))
+    }
+    x_chr <- trimws(as.character(x))
+    count <- rep(NA_real_, length(x_chr))
+    denominator <- rep(NA_real_, length(x_chr))
+    ratio <- rep(NA_real_, length(x_chr))
+    for (i in seq_along(x_chr)){
+        value <- x_chr[i]
+        if (is.na(value) || !nzchar(value)){
+            next
+        }
+        if (grepl("/", value, fixed=TRUE)){
+            parts <- strsplit(value, "/", fixed=TRUE)[[1]]
+            if (length(parts) != 2L){
+                stop(sprintf("Cannot parse overlap value '%s' at row %d", value, i))
+            }
+            k <- suppressWarnings(as.numeric(trimws(parts[1])))
+            n <- suppressWarnings(as.numeric(trimws(parts[2])))
+            if (is.na(k) || is.na(n) || !is.finite(k) || !is.finite(n) || n <= 0){
+                stop(sprintf("Cannot parse overlap value '%s' at row %d", value, i))
+            }
+            count[i] <- k
+            denominator[i] <- n
+            ratio[i] <- k / n
+        } else {
+            k <- suppressWarnings(as.numeric(value))
+            if (is.na(k) || !is.finite(k)){
+                stop(sprintf("Cannot parse overlap value '%s' at row %d", value, i))
+            }
+            count[i] <- k
+        }
+    }
+    list(count = count, denominator = denominator, ratio = ratio)
+}
+
+parse_overlap_count <- function(x){
+    parse_overlap_values(x)$count
+}
+
+# Prepare the enriched result table for plotting/ranking (shared by
+# enrichment_plot.R and the offline plotting-data tests).
+prepare_enrichment_plot_data <- function(enrichment_result, tool, pval_col, adjp_col, effect_col, overlap_col, term_col, top_n){
+    top_n <- min(top_n, nrow(enrichment_result))
+
+    # parse GSEApy "k/n" overlap explicitly; dot size and coverage rank use
+    # the overlap count numerator k (ratio kept as a separate column)
+    if (is.character(enrichment_result[[overlap_col]])){
+        overlap_values <- parse_overlap_values(enrichment_result[[overlap_col]])
+        enrichment_result[[overlap_col]] <- overlap_values$count
+        enrichment_result[[paste0(overlap_col, "_ratio")]] <- overlap_values$ratio
+    }
+
+    # calculate comparable effect size either NES or odds-ratio/fold based
+    effect_col_plot <- effect_col
+    if (tool != "preranked_GSEApy" & tool != "pycisTarget" & tool != "RcisTarget"){
+        effect_col_new <- paste0("log2_", effect_col)
+        enrichment_result[[effect_col_new]] <- log2(enrichment_result[[effect_col]])
+        effect_col_plot <- effect_col_new
+    }
+
+    # determine ranks
+    enrichment_result$PValue_Rnk <- if (tool != "pycisTarget" & tool != "RcisTarget") rank(enrichment_result[[pval_col]]) else rank(-enrichment_result[[pval_col]])
+    enrichment_result$Fold_Rnk <- rank(-abs(enrichment_result[[effect_col_plot]]))
+    enrichment_result$Coverage_Rnk <- rank(-enrichment_result[[overlap_col]])
+    enrichment_result$meanRnk <- rowMeans(enrichment_result[, c("PValue_Rnk", "Fold_Rnk", "Coverage_Rnk")])
+    enrichment_result <- enrichment_result[order(enrichment_result$meanRnk, decreasing = FALSE), ]
+
+    # format term column that order is kept and values are unique
+    enrichment_result[[term_col]] <- make.unique(as.character(enrichment_result[[term_col]]), sep = "_")
+    enrichment_result[[term_col]] <- factor(enrichment_result[[term_col]], levels = enrichment_result[[term_col]])
+
+    list(
+        data = enrichment_result[seq_len(top_n), , drop = FALSE],
+        effect_col = effect_col_plot,
+        top_n = top_n
+    )
 }
 
 # extended ggsave

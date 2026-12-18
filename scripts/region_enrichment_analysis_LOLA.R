@@ -58,8 +58,16 @@ res$description <- make.names(res$description, unique=TRUE)
 # determine raw p-value
 res$pValue <- ('^'(10,-1*res[['pValueLog']]))
 
-# enrichment columns consumed downstream (upstream enrichment table contract)
-res$oddsRatio <- res$b / res$c
+# runLOLA() already supplies oddsRatio as the conditional MLE from
+# fisher.test(matrix(c(support, b, c, d), 2, 2), alternative="greater").
+# Preserve it: b/c is not an odds ratio. Refuse to proceed if a future LOLA
+# version stops providing the column instead of fabricating an effect size.
+if (!"oddsRatio" %in% names(res)) {
+    stop("LOLA runLOLA() result lacks the oddsRatio column")
+}
+
+# BH-adjusted p-value consumed downstream (upstream gets LOLA's qValue only
+# when the optional qvalue package is installed; BH is deterministic here)
 res$qValue <- p.adjust(res$pValue, method = "BH")
 
 # save results

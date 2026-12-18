@@ -2,8 +2,11 @@
 # rules: region_motif_enrichment_analysis_pycisTarget,
 # process_results_pycisTarget) and gene TFBS motifs with RcisTarget
 # (upstream rule: gene_motif_enrichment_analysis_RcisTarget).
-# The pycisTarget command text matches upstream except for the deliberate
-# fail-closed deviation: upstream wraps the command in
+# The pycisTarget command text follows upstream except for two deliberate
+# deviations: (1) `--annotations_to_use` is rendered as space-separated names
+# for pycisTarget's argparse `nargs="*"` (upstream's Python-list literal
+# splits into malformed tokens), and (2) the fail-closed wrapper below:
+# upstream wraps the command in
 # `|| { echo ...; touch empty outputs; exit 0; }`, which lets a failed
 # pycisTarget masquerade as success downstream. The port lets the rule fail
 # with a nonzero exit and writes no empty outputs (see README Deviations).
@@ -22,17 +25,17 @@ description = "Motif enrichment fragment (pycisTarget, RcisTarget)"
 
 [[rules]]
 name = "region_motif_enrichment_analysis_pycisTarget"
-description = "Region TFBS motif enrichment analysis with pycisTarget"
+description = "Region TFBS motif enrichment analysis with pycisTarget (configured database)"
 input = [
     "{config.region_beds}/{region_set}.bed",
-    "{config.pycistarget_db_hg38_screen_v10clust}",
+    "{config.pycistarget_db}",
     "{config.path_to_motif_annotations}",
 ]
 output = [
-    "{config.result_path}/{region_set}/pycisTarget/hg38_screen_v10clust/motif_enrichment_cistarget_{region_set}.hdf5",
-    "{config.result_path}/{region_set}/pycisTarget/hg38_screen_v10clust/motif_enrichment_cistarget_{region_set}.html",
+    "{config.result_path}/{region_set}/pycisTarget/{config.pycistarget_db_label}/motif_enrichment_cistarget_{region_set}.hdf5",
+    "{config.result_path}/{region_set}/pycisTarget/{config.pycistarget_db_label}/motif_enrichment_cistarget_{region_set}.html",
 ]
-when = 'config.pycistarget_db_hg38_screen_v10clust != "" && config.path_to_motif_annotations != ""'
+when = 'config.pycistarget_db != "" && config.path_to_motif_annotations != ""'
 shell = """
 pycistarget cistarget \
     --cistarget_db_fname {input[1]} \
@@ -52,7 +55,7 @@ pycistarget cistarget \
     --output_mode 'hdf5' \
     --write_html || { echo "ERROR: region TFBS motif enrichment (pycisTarget) failed for {region_set}; no outputs written (fail-closed; upstream error wrapper removed)" >&2; exit 1; }
 """
-log = "logs/rules/region_enrichment_analysis_pycisTarget_{region_set}_hg38_screen_v10clust.log"
+log = "logs/rules/region_enrichment_analysis_pycisTarget_{region_set}_{config.pycistarget_db_label}.log"
 tags = ["pycisTarget", "motif-enrichment"]
 
 [rules.scatter]
@@ -69,15 +72,15 @@ conda = "envs/pycisTarget.yaml"
 [[rules]]
 name = "process_results_pycisTarget"
 description = "Postprocess pycisTarget hdf5 results to CSV tables"
-when = 'config.pycistarget_db_hg38_screen_v10clust != "" && config.path_to_motif_annotations != ""'
-input = ["{config.result_path}/{region_set}/pycisTarget/hg38_screen_v10clust/motif_enrichment_cistarget_{region_set}.hdf5"]
+when = 'config.pycistarget_db != "" && config.path_to_motif_annotations != ""'
+input = ["{config.result_path}/{region_set}/pycisTarget/{config.pycistarget_db_label}/motif_enrichment_cistarget_{region_set}.hdf5"]
 output = [
-    "{config.result_path}/{region_set}/pycisTarget/hg38_screen_v10clust/{region_set}_hg38_screen_v10clust.csv",
-    "{config.result_path}/{region_set}/pycisTarget/hg38_screen_v10clust/{region_set}_hg38_screen_v10clust.motif_hits.csv",
-    "{config.result_path}/{region_set}/pycisTarget/hg38_screen_v10clust/{region_set}_hg38_screen_v10clust.cistromes.csv",
+    "{config.result_path}/{region_set}/pycisTarget/{config.pycistarget_db_label}/{region_set}_{config.pycistarget_db_label}.csv",
+    "{config.result_path}/{region_set}/pycisTarget/{config.pycistarget_db_label}/{region_set}_{config.pycistarget_db_label}.motif_hits.csv",
+    "{config.result_path}/{region_set}/pycisTarget/{config.pycistarget_db_label}/{region_set}_{config.pycistarget_db_label}.cistromes.csv",
 ]
 shell = "python scripts/process_results_pycisTarget.py {input[0]} {output[0]} {output[1]} {output[2]} {region_set} {config.pycistarget_term_col}"
-log = "logs/rules/process_results_pycisTarget_{region_set}_hg38_screen_v10clust.log"
+log = "logs/rules/process_results_pycisTarget_{region_set}_{config.pycistarget_db_label}.log"
 tags = ["pycisTarget", "motif-enrichment"]
 
 [rules.scatter]

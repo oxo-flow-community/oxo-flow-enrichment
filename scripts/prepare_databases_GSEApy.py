@@ -3,7 +3,6 @@
 # snakemake.input[0] / snakemake.output['db_file'] / snakemake.wildcards.database
 # become positional CLI arguments <input> <output> <db>.
 import json
-import gseapy as gp
 import os
 import shutil
 import sys
@@ -30,4 +29,8 @@ elif db_path.lower().endswith('.json'):
         for key, values in data.items():
             f.write(f"{key}\t\t" + "\t".join(values) + "\n")
 else:
-    print("Error: Please provide a GMT (*.gmt) or JSON (*.json) database file.")
+    sys.stderr.write(
+        "Error: Please provide a GMT (*.gmt) or JSON (*.json) database file: %s\n"
+        % db_path
+    )
+    sys.exit(1)
