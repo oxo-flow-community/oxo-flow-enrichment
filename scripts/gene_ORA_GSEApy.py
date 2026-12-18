@@ -1,13 +1,10 @@
 #!/bin/env python
 
 # load libraries
-import pandas as pd
-import json
-# import pickle
 import os
-import numpy as np
-import gseapy as gp
 import sys
+
+from result_io import atomic_write_csv, write_empty_output
 
 # Port of upstream workflow/scripts/gene_ORA_GSEApy.py.
 # snakemake.input['query_genes'|'background_genes'|'database'],
@@ -42,8 +39,12 @@ db = sys.argv[5]
 
 dir_results = os.path.dirname(result_path)
 
-if not os.path.exists(dir_results):
-    os.mkdir(dir_results)
+if dir_results and not os.path.exists(dir_results):
+    os.makedirs(dir_results, exist_ok=True)
+
+# Clear any stale result from an earlier run; all zero-result/early exits
+# leave an empty file and the success path atomically replaces it.
+write_empty_output(result_path)
 
 # check if genes file exists & load or handle exception
 if os.path.exists(query_genes_path):
@@ -64,9 +65,8 @@ background = background.split('\n')
 background.remove('')
 bg_file.close()
 
-# move on if query-genes are empty
+# move on if query-genes are empty (output was already cleared above)
 if len(gene_list)==0:
-    open(result_path, mode='a').close()
     sys.exit(0)
 
 # load database .pkl file
@@ -76,6 +76,7 @@ if len(gene_list)==0:
 #     db_dict = json.load(json_file)
 
 # load database GMT file
+import gseapy as gp
 db_dict = gp.parser.read_gmt(database_path)
 
 # convert gene lists and database to upper case
@@ -104,11 +105,11 @@ try:
                     ).res2d
 except ValueError:
     print("Result is empty")
+    import pandas as pd
     res = pd.DataFrame()
 
-# move on if result is empty
+# move on if result is empty (output was already cleared above)
 if res.shape[0]==0:
-    open(result_path, mode='a').close()
     sys.exit(0)
 
 # annotate used gene set
@@ -125,4 +126,4 @@ column_names = [col.replace("-","_") for col in column_names]
 res.columns = column_names
 
 # separate export
-res.to_csv(result_path)
+atomic_write_csv(result_path, res)

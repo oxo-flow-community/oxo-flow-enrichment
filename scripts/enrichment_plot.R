@@ -74,40 +74,28 @@ if (nrow(enrichment_result) == 0L){
 
 top_n <- min(top_n, nrow(enrichment_result))
 
-# evaluate overlap numerically if necessary
-if(class(enrichment_result[[overlap_col]])=="character"){
-    enrichment_result[[overlap_col]] <- as.numeric(lapply(enrichment_result[[overlap_col]], evaltext))
-}
-
-# calculate comparable effect size either NES or odds-ratio/fold based
-if (tool!="preranked_GSEApy" & tool!="pycisTarget" & tool!="RcisTarget"){
-    # calculate log2(effect-size) and put in new column
-    effect_col_new <- paste0("log2_",effect_col)
-    enrichment_result[[effect_col_new]] <- log2(enrichment_result[[effect_col]])
-    effect_col <- effect_col_new
-}
-
-# determine ranks
-enrichment_result$PValue_Rnk <- if (tool!="pycisTarget" & tool!="RcisTarget") rank(enrichment_result[[pval_col]]) else rank(-enrichment_result[[pval_col]])
-enrichment_result$Fold_Rnk <- rank(-abs(enrichment_result[[effect_col]]))
-enrichment_result$Coverage_Rnk <- rank(-enrichment_result[[overlap_col]])
-# calculate and sort by mean rank
-enrichment_result$meanRnk <- rowMeans(enrichment_result[,c('PValue_Rnk', 'Fold_Rnk','Coverage_Rnk')])
-enrichment_result <- enrichment_result[order(enrichment_result$meanRnk, decreasing=FALSE),]
-
-# format term column that order is kept and values are unique
-enrichment_result[[term_col]] <- make.unique(as.character(enrichment_result[[term_col]]), sep = "_") #make.names(enrichment_result[[term_col]], unique=TRUE)
-enrichment_result[[term_col]] <- factor(enrichment_result[[term_col]], levels = enrichment_result[[term_col]])
+# parse overlap/effect/ranks/order (GSEApy k/n overlap uses the numerator
+# count k; see scripts/utils.R and README)
+prepared_plot <- prepare_enrichment_plot_data(
+    enrichment_result = enrichment_result,
+    tool = tool,
+    pval_col = pval_col,
+    adjp_col = adjp_col,
+    effect_col = effect_col,
+    overlap_col = overlap_col,
+    term_col = term_col,
+    top_n = top_n
+)
 
 # plot top_n terms by mean_rnk
-do_enrichment_plot(plot_data=enrichment_result[1:top_n,],
+do_enrichment_plot(plot_data=prepared_plot$data,
                title=paste0(tool, ' results of ',feature_set,'\nin ',database),
-               x=effect_col,
+               x=prepared_plot$effect_col,
                y=term_col,
                size=overlap_col,
                colorBy=adjp_col,
                font.size=10,
                path=file.path(dirname(enrichment_plot_path)),
                filename=paste0(feature_set,"_",database),
-                   top_n = top_n
+                   top_n = prepared_plot$top_n
               )

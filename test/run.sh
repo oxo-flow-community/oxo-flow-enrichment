@@ -9,6 +9,15 @@ PYTHON=${PYTHON:-python3}
 echo "==> offline static checks (docs, mirror, fixtures, fail-closed, env pins)"
 "$PYTHON" test/check_static.py
 
+echo "==> numeric and regression checks (LOLA OR, overlap parsing, zero-result reruns, CLI args)"
+"$PYTHON" test/test_numeric.py
+
+echo "==> executed branch checks (gated tool scripts via stubs; LOLA/RcisTarget/pycisTarget/plot)"
+"$PYTHON" test/test_branches.py
+
+echo "==> gated-branch engine plan checks (default-off branches; stub pycisTarget command)"
+OXO="$OXO" "$PYTHON" test/test_gated_engine.py
+
 echo "==> validate"
 "$OXO" validate main.oxoflow
 

@@ -125,17 +125,17 @@ conda = "envs/visualization.yaml"
 
 [[rules]]
 name = "visualize_pycisTarget_hg38_screen_v10clust_ATAC"
-description = "Summary plots of aggregated pycisTarget results (ATAC group, hg38_screen_v10clust)"
-when = 'config.pycistarget_db_hg38_screen_v10clust != "" && config.path_to_motif_annotations != ""'
-input = ["{config.result_path}/ATAC/pycisTarget/hg38_screen_v10clust/ATAC_hg38_screen_v10clust_all.csv"]
+description = "Summary plots of aggregated pycisTarget results (ATAC group, configured database)"
+when = 'config.pycistarget_db != "" && config.path_to_motif_annotations != ""'
+input = ["{config.result_path}/ATAC/pycisTarget/{config.pycistarget_db_label}/ATAC_{config.pycistarget_db_label}_all.csv"]
 output = [
-    "{config.result_path}/ATAC/pycisTarget/hg38_screen_v10clust/ATAC_hg38_screen_v10clust_summary_topTerms.png",
-    "{config.result_path}/ATAC/pycisTarget/hg38_screen_v10clust/ATAC_hg38_screen_v10clust_summary_specificTerms.png",
+    "{config.result_path}/ATAC/pycisTarget/{config.pycistarget_db_label}/ATAC_{config.pycistarget_db_label}_summary_topTerms.png",
+    "{config.result_path}/ATAC/pycisTarget/{config.pycistarget_db_label}/ATAC_{config.pycistarget_db_label}_summary_specificTerms.png",
 ]
-shell = "Rscript scripts/overview_plot.R {input[0]} {output[0]} {output[1]} pycisTarget hg38_screen_v10clust ATAC scripts/utils.R {config.cn_pycisTarget_term} {config.cn_pycisTarget_adj_pvalue} {config.cn_pycisTarget_effect_size} {config.top_terms_n} {config.adjp_cap} {config.or_cap} {config.adjp_th_pycisTarget} {config.cluster_summary}"
-log = "logs/rules/visualize_pycisTarget_hg38_screen_v10clust_ATAC.log"
+shell = "Rscript scripts/overview_plot.R {input[0]} {output[0]} {output[1]} pycisTarget {config.pycistarget_db_label} ATAC scripts/utils.R {config.cn_pycisTarget_term} {config.cn_pycisTarget_adj_pvalue} {config.cn_pycisTarget_effect_size} {config.top_terms_n} {config.adjp_cap} {config.or_cap} {config.adjp_th_pycisTarget} {config.cluster_summary}"
+log = "logs/rules/visualize_pycisTarget_{config.pycistarget_db_label}_ATAC.log"
 tags = ["visualize", "pycisTarget"]
-report = "Summary of the top and most specific enrichment analysis results of group ATAC in database hg38_screen_v10clust using pycisTarget."
+report = "Summary of the top and most specific enrichment analysis results of group ATAC in the configured pycisTarget database."
 
 [rules.environment]
 conda = "envs/visualization.yaml"

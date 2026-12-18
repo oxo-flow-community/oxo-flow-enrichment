@@ -347,6 +347,65 @@ def parse_env_spec(path):
     return name, deps
 
 
+def check_audit_regressions(main_cfg):
+    lola = text("scripts/region_enrichment_analysis_LOLA.R")
+    check("runLOLA(" in lola, "LOLA script no longer calls runLOLA()")
+    check(not re.search(r"res\$oddsRatio\s*<-", lola),
+          "LOLA script overwrites runLOLA()'s oddsRatio column")
+    check(not re.search(r"res\$b\s*/\s*res\$c", lola),
+          "LOLA script still computes the non-odds-ratio b/c quantity")
+    check("'oddsRatio' %in% names(res)" in lola or '"oddsRatio" %in% names(res)' in lola,
+          "LOLA script should guard/preserve the supplied oddsRatio column")
+
+    for rel in ("scripts/aggregate.py", "scripts/gene_ORA_GSEApy.py", "scripts/gene_preranked_GSEApy.py"):
+        src = text(rel)
+        check(re.search(r"mode\s*=\s*['\"]a['\"]", src) is None,
+              "append-mode empty result output still present in %s" % rel)
+        check("write_empty_output" in src, "%s should clear stale outputs on zero results" % rel)
+        check("atomic_write_csv" in src, "%s should write results atomically" % rel)
+    check((ROOT / "scripts" / "result_io.py").is_file(), "scripts/result_io.py missing")
+
+    utils = text("scripts/utils.R")
+    plot = text("scripts/enrichment_plot.R")
+    eval_re = re.compile(r"eval\s*\(\s*parse\s*\(\s*text")
+    check(eval_re.search(utils) is None and "evaltext" not in utils,
+          "scripts/utils.R still evaluates overlap strings with eval(parse())")
+    check(eval_re.search(plot) is None and "evaltext" not in plot,
+          "scripts/enrichment_plot.R still evaluates overlap strings with eval(parse())")
+    check("parse_overlap_values" in utils and
+          "prepare_enrichment_plot_data" in utils and
+          "prepare_enrichment_plot_data" in plot,
+          "overlap parser/plot-data helper is not wired into enrichment_plot.R")
+
+    prep = text("scripts/prepare_databases_GSEApy.py")
+    check("sys.exit(1)" in prep, "prepare_databases_GSEApy.py must exit nonzero on unsupported extension")
+    check("sys.stderr" in prep, "prepare_databases_GSEApy.py should report the unsupported extension on stderr")
+
+    annot = main_cfg.get("pycistarget_annotations_to_use")
+    check(isinstance(annot, str) and bool(annot.strip()),
+          "pycistarget_annotations_to_use must be a non-empty space-separated string")
+    if isinstance(annot, str):
+        check(not any(ch in annot for ch in "[]'\","),
+              "pycistarget_annotations_to_use must not contain brackets/quotes/commas: %r" % annot)
+        tokens = annot.split()
+        check(len(tokens) >= 1, "pycistarget_annotations_to_use has no tokens")
+        check(tokens and tokens[0] == main_cfg.get("pycistarget_term_col"),
+              "pycistarget_term_col must match the first annotations_to_use entry")
+    label = main_cfg.get("pycistarget_db_label")
+    check(isinstance(label, str) and bool(label.strip()),
+          "pycistarget_db_label must be configured")
+    motif = text("modules/motif_enrichment.oxoflow")
+    check("--annotations_to_use {config.pycistarget_annotations_to_use}" in motif,
+          "pycisTarget rule must pass the configured annotation list")
+    for rel in ("modules/motif_enrichment.oxoflow", "modules/plots.oxoflow",
+                "modules/aggregate.oxoflow", "modules/visualize.oxoflow"):
+        src = text(rel)
+        check("{config.pycistarget_db_label}" in src,
+              "pycisTarget output/label path not parameterized in %s" % rel)
+        check("/pycisTarget/hg38_screen_v10clust/" not in src,
+              "hardcoded pycisTarget output directory remains in %s" % rel)
+
+
 def check_envs():
     envs = sorted((ROOT / "envs").glob("*.yaml"))
     check(len(envs) == 5, "expected five env specs, found %d" % len(envs))
@@ -377,6 +436,7 @@ def main():
     check_docs(main_cfg)
     check_fixtures()
     check_fail_closed()
+    check_audit_regressions(main_cfg)
     check_envs()
     if ERRORS:
         print("static checks FAILED (%d issue(s))" % len(ERRORS))

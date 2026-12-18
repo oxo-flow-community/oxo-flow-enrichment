@@ -1,10 +1,10 @@
 #!/bin/env python
 
 # load libraries
-import pandas as pd
 import os
-import numpy as np
 import sys
+
+from result_io import atomic_write_csv, write_empty_output
 
 # Port of upstream workflow/scripts/aggregate.py.
 # snakemake.input['enrichment_results'] (a list), snakemake.output['results_all']
@@ -35,23 +35,28 @@ tool = args["--tool"]
 db = args["--db"]
 
 dir_results = os.path.dirname(results_all_path)
-if not os.path.exists(dir_results):
-    os.mkdir(dir_results)
+if dir_results and not os.path.exists(dir_results):
+    os.makedirs(dir_results, exist_ok=True)
+
+# Replace any stale output from a previous run before doing work; every exit
+# path below leaves an empty or freshly written file.
+write_empty_output(results_all_path)
+if tool == "pycisTarget":
+    write_empty_output(results_all_path.replace(".csv", ".motif_hits.csv"))
+    write_empty_output(results_all_path.replace(".csv", ".cistromes.csv"))
 
 # load results
-results_list = list()
-for result_path in result_paths:
-    if os.stat(result_path).st_size != 0:
-        tmp_name = os.path.basename(result_path).replace("_{}.csv".format(db),"")
-        tmp_res = pd.read_csv(result_path, index_col=0)
-        tmp_res['name'] = tmp_name
-        results_list.append(tmp_res)
-
-
-# move on if results are empty
-if len(results_list)==0:
-    open(results_all_path, mode='a').close()
+nonempty_paths = [p for p in result_paths if os.stat(p).st_size != 0]
+if not nonempty_paths:
     sys.exit(0)
+
+import pandas as pd
+results_list = list()
+for result_path in nonempty_paths:
+    tmp_name = os.path.basename(result_path).replace("_{}.csv".format(db),"")
+    tmp_res = pd.read_csv(result_path, index_col=0)
+    tmp_res['name'] = tmp_name
+    results_list.append(tmp_res)
 
 # concatenate all results into one results dataframe
 result_df = pd.concat(results_list, axis=0)
@@ -59,7 +64,7 @@ if tool == "GREAT":
     result_df = result_df.drop(columns=["regions", "annotated_genes"], errors="ignore")
 
 # save all enirchment results
-result_df.to_csv(results_all_path)
+atomic_write_csv(results_all_path, result_df)
 
 # If pycistarget, then also save motif hits
 if tool == "pycisTarget":
@@ -85,7 +90,7 @@ if tool == "pycisTarget":
 
     # concatenate all results into one results dataframe
     hits_df = pd.concat(hits_list, axis=0)
-    hits_df.to_csv(results_all_path.replace(".csv", ".motif_hits.csv"))
+    atomic_write_csv(results_all_path.replace(".csv", ".motif_hits.csv"), hits_df)
 
     cistrome_df = pd.concat(cistrome_list, axis=0)
-    cistrome_df.to_csv(results_all_path.replace(".csv", ".cistromes.csv"))
+    atomic_write_csv(results_all_path.replace(".csv", ".cistromes.csv"), cistrome_df)

@@ -9,6 +9,8 @@ import numpy as np
 import gseapy as gp
 import sys
 
+from result_io import atomic_write_csv, write_empty_output
+
 # Port of upstream workflow/scripts/gene_preranked_GSEApy.py.
 # snakemake.input['query_genes'|'database'], snakemake.output['result_file']
 # and snakemake.params['database'] become positional CLI arguments
@@ -28,8 +30,12 @@ db = sys.argv[4]
 
 dir_results = os.path.dirname(result_path)
 
-if not os.path.exists(dir_results):
-    os.mkdir(dir_results)
+if dir_results and not os.path.exists(dir_results):
+    os.makedirs(dir_results, exist_ok=True)
+
+# Clear any stale result from an earlier run; the zero-result exit leaves an
+# empty file and the success path atomically replaces it.
+write_empty_output(result_path)
 
 # load gene-score file
 genes = pd.read_csv(query_genes_path, index_col=0)
@@ -68,9 +74,8 @@ res = gp.prerank(rnk=genes,
                  verbose=True,
                 ).res2d
 
-# move on if result is empty
+# move on if result is empty (output was already cleared above)
 if res.shape[0]==0:
-    open(result_path, mode='a').close()
     sys.exit(0)
 
 # annotate used gene set
@@ -84,4 +89,4 @@ column_names = [col.replace("-","_") for col in column_names]
 res.columns = column_names
 
 # separate export
-res.to_csv(result_path)
+atomic_write_csv(result_path, res)
