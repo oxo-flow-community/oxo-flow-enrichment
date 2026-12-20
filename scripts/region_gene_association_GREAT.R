@@ -98,11 +98,11 @@ associations <- getRegionGeneAssociations(res)
 associations_df <- as.data.frame(associations)
 # BED uses 0-based starts; export start in BED-style coordinates for direct comparability to input BED.
 associations_df$start <- associations_df$start - 1
-fwrite(associations_df, file=file.path(associations_table_path), row.names=TRUE)
+write_table_result(associations_df, associations_table_path, row.names=TRUE,
+                   reason="region_gene_association_GREAT returned zero rows")
 
 # save unique associated genes by using mcols(), which returns a DataFrame object containing the metadata columns.
 genes <- unique(unlist(mcols(associations)$annotated_genes))
-write(genes, file.path(gene_path))
-unlink(empty_marker_path(gene_path))
-unlink(empty_marker_path(associations_table_path))
+write_lines_result(as.character(genes), gene_path,
+                   reason="region_gene_association_GREAT returned zero genes")
 unlink(empty_marker_path(associations_plot_path))

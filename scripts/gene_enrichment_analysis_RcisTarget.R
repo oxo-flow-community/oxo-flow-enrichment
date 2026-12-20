@@ -128,14 +128,18 @@ tryCatch({
     verbose = TRUE
   )
 
-  # format result table
-  motifEnrichmentTable_wGenes$description <- sapply(motifEnrichmentTable_wGenes$TF_highConf, process_genes)
-  motifEnrichmentTable_wGenes$description <- paste0(motifEnrichmentTable_wGenes$motif, " (", motifEnrichmentTable_wGenes$description, ")")
-  motifEnrichmentTable_wGenes$name <- gene_set_name
+  # format result table (tolerate a legitimate zero-row cisTarget result)
+  if (nrow(motifEnrichmentTable_wGenes) > 0L) {
+    motifEnrichmentTable_wGenes$description <- sapply(motifEnrichmentTable_wGenes$TF_highConf, process_genes)
+    motifEnrichmentTable_wGenes$description <- paste0(motifEnrichmentTable_wGenes$motif, " (", motifEnrichmentTable_wGenes$description, ")")
+  } else if (!"description" %in% colnames(motifEnrichmentTable_wGenes)) {
+    motifEnrichmentTable_wGenes$description <- character(0)
+  }
+  motifEnrichmentTable_wGenes$name <- rep(gene_set_name, nrow(motifEnrichmentTable_wGenes))
 
-  # save result table
-  fwrite(as.data.frame(motifEnrichmentTable_wGenes), file = file.path(result_path), row.names = FALSE) # quote=FALSE
-  unlink(empty_marker_path(result_path))
+  # save result table atomically; mark header-only zero-row results
+  write_table_result(motifEnrichmentTable_wGenes, result_path,
+                     reason="RcisTarget returned zero-row motif enrichment")
 }, error = function(e) {
   message("ERROR: An error occurred during the cisTarget analysis.")
   overlap_percentage <- round(length(intersect(geneSets[[gene_set_name]], background)) / length(background) * 100, 2)

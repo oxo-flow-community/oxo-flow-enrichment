@@ -237,7 +237,7 @@ exact ported state. Upstream attribution is retained in
 | Upstream process/rule | oxo-flow rule | Tool (version) | Notes |
 |---|---|---|---|
 | prepare_databases | `prepare_databases_Azimuth_2023`, `prepare_databases_Reactome` | gseapy 1.1.3 | identical command; unsupported database extensions now fail closed (`exit 1`); database fan-out baked as static blocks (2 default-path databases) |
-| region_enrichment_analysis_LOLA | `region_enrichment_analysis_LOLA` | bioconductor-lola 1.32.0 | identical command; post-processing preserves LOLA's Fisher-exact `oddsRatio` (no `b/c` overwrite) and computes BH `qValue`; `loadRegionDB(..., useCache=FALSE)` avoids simpleCache writes into the reference database (concurrency-safe on read-only/staged DB trees); database fan-out baked as static block (1 default-path database) |
+| region_enrichment_analysis_LOLA | `region_enrichment_analysis_LOLA` | bioconductor-lola 1.32.0 | identical command; post-processing preserves LOLA's Fisher-exact `oddsRatio` (no `b/c` overwrite) and computes BH `qValue`; stages a per-process scratch DB (copied metadata + symlinked region files) before `loadRegionDB` so LOLA's annotation-cache/sizes writes never touch the reference database (read-only/concurrent safe); database fan-out baked as static block (1 default-path database) |
 | region_enrichment_analysis_GREAT | `region_enrichment_analysis_GREAT_Azimuth_2023`, `region_enrichment_analysis_GREAT_Reactome` | bioconductor-rgreat 2.4.0 | identical command; upstream `great_parameters` nested dict flattened into `great_*` config keys |
 | region_gene_association_GREAT | `region_gene_association_GREAT` | bioconductor-rgreat 2.4.0 | identical command; uses the first database (Azimuth_2023) as upstream |
 | region_motif_enrichment_analysis_pycisTarget | `region_motif_enrichment_analysis_pycisTarget` | pycistarget 1.1 | same tool/arguments except `--annotations_to_use` is rendered as space-separated names for its argparse `nargs="*"`, and the DB/output label follows `pycistarget_db_label`; upstream error-tolerance wrapper intentionally removed (the rule fails on error instead of touching empty outputs and exiting 0; see Deviations from upstream); threads=10 as upstream; optional branch not live-verified |
@@ -248,7 +248,7 @@ exact ported state. Upstream attribution is retained in
 | plot_enrichment_result | `plot_enrichment_result_*` (9 blocks) | r-ggplot2 3.5.0, r-svglite 2.1.0 | same command; GSEApy `k/n` overlap strings are parsed explicitly (no `eval(parse())`) and dot size/coverage rank use the overlap count numerator `k`; upstream wildcard fan-out (tool × db × feature_set) baked as per-(tool,db) scatter blocks |
 | aggregate | `aggregate_*` (9 blocks) | pandas 1.1.4 / 1.5.3 | identical logic; zero-result aggregate output is cleared/atomically replaced; upstream wildcards group/tool/db passed as CLI args; the per-group feature set list is gathered with `expand_inputs` (upstream `get_group_paths`) |
 | visualize | `visualize_*` (9 blocks) | r-ggplot2 3.5.0, r-pheatmap 1.0.12 | identical command/logic; `cluster_summary` config key kept as upstream numeric flag |
-| config_export | `config_export` | — | upstream dumps the in-memory config dict; the port renders the runtime-effective YAML from the engine checkpoint `config_snapshot` over the `config/config.yaml` template (labelled CHECKED-IN TEMPLATE FALLBACK if no checkpoint is available; mirror asserted by `test/run.sh`) |
+| config_export | `config_export` | — | upstream dumps the in-memory config dict; the port renders the runtime-effective YAML from the engine checkpoint `config_snapshot` over the `config/config.yaml` template (labelled CHECKED-IN TEMPLATE FALLBACK if no checkpoint is available; config placeholders in the rule shell make override changes invalidate/re-run the export; mirror asserted by `test/run.sh`) |
 | annot_export | `annot_export` | — | copies the configured `annotation` path (documentation-only checked-in template by default; does not drive the static rule graph — see Adapting to your own data) |
 | env_export | engine-native export: `oxo-flow report --versions-yml <file> main.oxoflow` | — | oxo-flow ≥ 0.17.0 exports an nf-core-style versions.yml derived statically from the declared `envs/*.yaml` pins (one entry per rule, 42 entries), diffed in CI to catch undeclared dependency drift — the runtime `conda env export` itself is a Snakemake housekeeping step, not analysis logic |
 | report rendering | `report` annotations (20 rules) | — | upstream's snakemake `report()` HTML book (figures embedded, categories/labels) has no oxo-flow equivalent; the caption half is ported as `report` annotations on all wrapped rules (needs oxo-flow 0.17.0+; rendered by the engine's rule-captions report section) |
@@ -283,29 +283,38 @@ region-set fan-out; see `metadata.json` excluded items.
   of overwriting it with `b/c` (which is not an odds ratio), and computes a
   deterministic BH `qValue` from `pValue`. The `pValue` conversion
   (`10^-pValueLog`) is unchanged from upstream.
-- **LOLA cache is disabled.** LOLA is loaded with
-  `loadRegionDB(database_path, useCache = FALSE)`. Upstream's default
-  `useCache = TRUE` makes `simpleCache` write cache files inside the reference
-  database directory, which races when the default two region-set LOLA rules
-  run concurrently and fails on read-only reference trees; the port never
-  writes into the reference database and is safe under parallel execution.
+- **LOLA uses a per-process scratch database.** LOLA 1.32.0's
+  `loadRegionDB()` does not forward `useCache` to `readRegionSetAnnotation()`,
+  which writes `simpleCache` `*_files.RData` and `sizes.txt` into each
+  collection directory even with `useCache=FALSE`; direct loading therefore
+  races across the two default region-set instances and fails on read-only
+  reference trees. The port stages a per-process scratch DB (copied metadata +
+  symlinked region files) and calls `loadRegionDB` on that scratch path, so
+  LOLA's cache/sizes writes never touch the reference database, read-only
+  reference paths work, and concurrent processes are isolated. The scratch is
+  removed without following symlinks.
 - **Zero-result reruns cannot retain stale rows and are explicitly marked.**
   Every producer clears its declared outputs/markers when a run starts and
   atomically writes non-empty results (removing any stale marker). A
-  legitimate zero-result/early exit writes a zero-byte output **plus** a
-  sidecar `<output>.empty` marker with a reason; downstream consumers
-  (`aggregate.py`, `enrichment_plot.R`, `overview_plot.R`, `gene_ORA_GSEApy.py`,
-  `gene_enrichment_analysis_RcisTarget.R`) accept a zero-byte input only when
-  that marker is present and otherwise fail closed (a bare zero-byte file can
-  be a truncated/failed write). R plot consumers also validate required
-  schema columns on non-empty tables.
+  legitimate zero-result result is either a zero-byte early-exit file or a
+  header-only/zero-row table (e.g. pycisTarget and R tools) **plus** an
+  explicit sidecar `<output>.empty` marker with a reason; downstream
+  consumers (`aggregate.py`, `enrichment_plot.R`, `overview_plot.R`,
+  `gene_ORA_GSEApy.py`, `gene_enrichment_analysis_RcisTarget.R`) accept a
+  zero-byte or header-only input only when that marker is present and
+  otherwise fail closed (a bare zero-byte/zero-row file can be a
+  truncated/failed write). R plot consumers also validate required schema
+  columns on non-empty tables.
 - **Reproducibility exports reflect runtime values.** `config_export` renders
   the engine checkpoint's post-override `config_snapshot` over the checked-in
   `config/config.yaml` template; if the checkpoint is unavailable it writes the
   template with an explicit `CHECKED-IN TEMPLATE FALLBACK` header rather than
-  silently labelling defaults as effective. `annot_export` copies the
-  configured `annotation` path; the default `config/annotation.csv` is the
-  checked-in documentation template and does not drive the static DAG.
+  silently labelling defaults as effective. Its shell carries config
+  dependency references for every `[config]` key so the engine invalidates and
+  re-runs the export on an existing workdir when any override changes.
+  `annot_export` copies the configured `annotation` path; the default
+  `config/annotation.csv` is the checked-in documentation template and does
+  not drive the static DAG.
 - **GSEApy overlap strings are parsed explicitly.** `enrichment_plot.R`
   previously evaluated `Overlap`/`Tag` strings (`"k/n"`) with
   `eval(parse())`. The port parses the numerator and denominator explicitly

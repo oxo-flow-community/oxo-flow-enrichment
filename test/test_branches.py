@@ -10,6 +10,7 @@ live in test/check_static.py / test/test_gated_engine.py.
 import csv
 import importlib.util
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -82,15 +83,26 @@ LOLA_STUB_R = r'''
 readBed <- function(path) list(path = path)
 loadRegionDB <- function(path, useCache = TRUE) {
   log <- Sys.getenv("STUB_LOLA_LOG")
-  if (nzchar(log)) cat(sprintf("useCache=%s\n", useCache), file = log, append = TRUE)
+  if (nzchar(log)) cat(sprintf("path=%s useCache=%s\n", normalizePath(path), useCache), file = log, append = TRUE)
+  # Real LOLA 1.32 writes sizes.txt regardless of useCache (and simpleCache
+  # *_files.RData when useCache=TRUE / annotation default), so write into the
+  # path handed by the script. This fails if the script hands the read-only DB.
+  writeLines("sizes", file.path(path, "sizes.txt"))
   if (isTRUE(useCache)) {
-    # Simulate simpleCache's direct write inside the reference collection.
     writeLines("cache", file.path(path, "simplecache.rds"))
     Sys.sleep(0.2)
   }
   list(path = path, useCache = useCache)
 }
 runLOLA <- function(query, background, db, cores = 1) {
+  if (identical(Sys.getenv("STUB_LOLA_MODE"), "zero_rows")) {
+    return(data.frame(
+      description = character(0), cellType = character(0),
+      antibody = character(0), filename = character(0),
+      pValueLog = numeric(0), support = integer(0), b = integer(0),
+      c = integer(0), d = integer(0), oddsRatio = numeric(0),
+      stringsAsFactors = FALSE))
+  }
   if (identical(Sys.getenv("STUB_LOLA_MODE"), "no_odds")) {
     return(data.frame(
       description = c("d1", "d2"), cellType = c("c1", "c2"),
@@ -122,6 +134,11 @@ cisTarget <- function(geneSets, motifRankings, motifAnnot, motifAnnot_highConfCa
                       geneErnMaxRank = 5000, nCores = 1, verbose = TRUE) {
   if (identical(Sys.getenv("STUB_RCISTARGET_FAIL"), "1")) {
     stop("stub cistarget failure")
+  }
+  if (identical(Sys.getenv("STUB_RCISTARGET_MODE"), "zero_rows")) {
+    return(data.frame(
+      motif = character(0), TF_highConf = character(0), AUC = numeric(0),
+      NES = numeric(0), nEnrGenes = integer(0), stringsAsFactors = FALSE))
   }
   data.frame(
     motif = c("motif_a"), TF_highConf = c("TF1 (1)."), AUC = c(0.1),
@@ -161,8 +178,11 @@ def test_lola_script_branches():
         query.write_text("chr1\t0\t100\n", encoding="utf-8")
         background.write_text("chr1\t200\t300\n", encoding="utf-8")
         script = str(SCRIPTS / "region_enrichment_analysis_LOLA.R")
-        dbdir = td / "LOLACore"
-        dbdir.mkdir()
+        def make_lola_db(path):
+            (path / "all_regions" / "regions").mkdir(parents=True, exist_ok=True)
+            return path
+
+        dbdir = make_lola_db(td / "LOLACore")
         log = td / "lola.log"
         result = td / "out.csv"
         args = [rscript, script, str(query), str(background), str(dbdir), str(result),
@@ -175,10 +195,14 @@ def test_lola_script_branches():
             with open(result, newline="", encoding="utf-8") as fh:
                 rows = list(csv.DictReader(fh))
         check(len(rows) == 2, "LOLA success branch did not emit 2 rows (got %d)" % len(rows))
-        check(log.exists() and "useCache=FALSE" in log.read_text(encoding="utf-8"),
+        log_text = log.read_text(encoding="utf-8") if log.exists() else ""
+        check(log.exists() and "useCache=FALSE" in log_text,
               "LOLA loadRegionDB did not disable simpleCache (useCache=FALSE)")
-        check(not (dbdir / "simplecache.rds").exists(),
-              "LOLA success branch wrote a simpleCache file into the database")
+        check(log.exists() and str(dbdir.resolve()) not in log_text
+              and "lola-db-scratch-" in log_text,
+              "LOLA did not load from a per-process scratch DB: %r" % log_text)
+        check(not (dbdir / "simplecache.rds").exists() and not (dbdir / "sizes.txt").exists(),
+              "LOLA success branch wrote cache/sizes into the reference database")
         if len(rows) == 2:
             check(abs(float(rows[0]["oddsRatio"]) - 8.76375) < 1e-3,
                   "LOLA output oddsRatio was not preserved: %r" % rows[0].get("oddsRatio"))
@@ -193,9 +217,20 @@ def test_lola_script_branches():
             check(abs(float(rows[0]["oddsRatio"]) - 5 / 20) > 1,
                   "LOLA oddsRatio unexpectedly equals b/c")
 
+        # Legitimate zero-row LOLA result -> header-only CSV + .empty marker
+        zero_res = td / "zero_rows.csv"
+        zero_res.write_text("stale,row\n1,2\n", encoding="utf-8")
+        p_zero = run([rscript, script, str(query), str(background), str(dbdir),
+                      str(zero_res), "LOLACore", "hg38", "Bcell"],
+                     env=r_env(lib, {"STUB_LOLA_MODE": "zero_rows"}))
+        zero_text = zero_res.read_text(encoding="utf-8") if zero_res.exists() else ""
+        check(p_zero.returncode == 0 and zero_res.exists() and zero_res.stat().st_size > 0
+              and "oddsRatio" in zero_text and marker(zero_res).exists(),
+              "LOLA zero-row result was not published as marked header-only CSV: %s%s" % (
+                  p_zero.stdout, p_zero.stderr))
+
         # Read-only database tree: useCache=FALSE must not attempt a write.
-        ro_db = td / "LOLACore_readonly"
-        ro_db.mkdir()
+        ro_db = make_lola_db(td / "LOLACore_readonly")
         ro_db.chmod(0o555)
         try:
             ro_res = td / "ro.csv"
@@ -203,14 +238,14 @@ def test_lola_script_branches():
                         str(ro_res), "LOLACore", "hg38", "Bcell"], env=r_env(lib))
             check(p_ro.returncode == 0 and ro_res.exists() and ro_res.stat().st_size > 0,
                   "LOLA failed on a read-only database path: %s%s" % (p_ro.stdout, p_ro.stderr))
-            check(not (ro_db / "simplecache.rds").exists(),
+            check(not (ro_db / "simplecache.rds").exists()
+                  and not (ro_db / "sizes.txt").exists(),
                   "LOLA wrote into a read-only database")
         finally:
             ro_db.chmod(0o755)
 
         # Concurrent instances against one database must not write/race cache.
-        par_db = td / "LOLACore_parallel"
-        par_db.mkdir()
+        par_db = make_lola_db(td / "LOLACore_parallel")
         procs = []
         par_logs = []
         for idx in range(2):
@@ -229,21 +264,27 @@ def test_lola_script_branches():
         check(all(plog.exists() and "useCache=FALSE" in plog.read_text(encoding="utf-8")
                   for plog in par_logs),
               "parallel LOLA instance did not pass useCache=FALSE")
-        check(not (par_db / "simplecache.rds").exists(),
-              "parallel LOLA instances wrote a cache file into the database")
+        check(not (par_db / "simplecache.rds").exists()
+              and not (par_db / "sizes.txt").exists(),
+              "parallel LOLA instances wrote cache/sizes into the database")
 
-        # Mutation proof: reverting useCache=FALSE writes a cache into the DB.
+        # Mutation proof: reverting to direct loadRegionDB writes into the DB.
         mut = td / "mutated_LOLA.R"
         shutil.copy(SCRIPTS / "empty_result.R", td / "empty_result.R")
         src = (SCRIPTS / "region_enrichment_analysis_LOLA.R").read_text(encoding="utf-8")
-        check("useCache = FALSE" in src, "LOLA script lacks useCache=FALSE")
-        mut.write_text(src.replace(", useCache = FALSE", ""), encoding="utf-8")
-        mut_db = td / "LOLACore_mut"
-        mut_db.mkdir()
+        check("stage_lola_db" in src, "LOLA script lacks per-process scratch staging")
+        mutated = re.sub(
+            r"database <- local\(\{.*?\n\}\)",
+            "database <- loadRegionDB(file.path(database_path), useCache = FALSE)",
+            src, count=1, flags=re.S)
+        check(mutated != src, "mutation failed to replace LOLA scratch staging")
+        mut.write_text(mutated, encoding="utf-8")
+        mut_db = make_lola_db(td / "LOLACore_mut")
         p_mut = run([rscript, str(mut), str(query), str(background), str(mut_db),
                      str(td / "mut.csv"), "LOLACore", "hg38", "Bcell"], env=r_env(lib))
-        check(p_mut.returncode == 0 and (mut_db / "simplecache.rds").exists(),
-              "mutation: old LOLA cache behavior was not reproduced: %s%s" % (p_mut.stdout, p_mut.stderr))
+        check(p_mut.returncode == 0 and (mut_db / "sizes.txt").exists(),
+              "mutation: old direct LOLA load did not write into the reference DB: %s%s" % (
+                  p_mut.stdout, p_mut.stderr))
 
         # empty query / empty background early exits truncate stale output
         empty = td / "empty.bed"
@@ -268,6 +309,116 @@ def test_lola_script_branches():
         check(not res.exists(), "LOLA missing-oddsRatio guard created an output file")
         check("oddsRatio" in (p.stdout + p.stderr),
               "LOLA missing-oddsRatio guard lacks a clear message")
+
+
+
+def test_lola_real_cache():
+    """Exercise the real LOLA 1.32.0 + simpleCache 0.4.2 code path."""
+    rscript, _ = r_toolchain()
+    if not rscript:
+        print("SKIP: R/Rscript unavailable; real LOLA cache test skipped")
+        return
+    probe_env = os.environ.copy()
+    extra_libs = probe_env.get("LOLA_R_LIBS", "").strip()
+    if extra_libs:
+        prev = probe_env.get("R_LIBS", "")
+        probe_env["R_LIBS"] = extra_libs + (os.pathsep + prev if prev else "")
+    probe = run([rscript, "-e",
+                 "cat(requireNamespace('LOLA', quietly=TRUE) && "
+                 "as.character(packageVersion('LOLA')) == '1.32.0' && "
+                 "requireNamespace('simpleCache', quietly=TRUE) && "
+                 "as.character(packageVersion('simpleCache')) == '0.4.2')"],
+                env=probe_env)
+    if probe.stdout.strip() != "TRUE":
+        print("SKIP: real LOLA 1.32.0 + simpleCache 0.4.2 not installed; real cache test skipped")
+        return
+    import hashlib
+
+    def snapshot(root):
+        out = []
+        for p in sorted(root.rglob("*")):
+            rel = str(p.relative_to(root))
+            mode = p.stat().st_mode & 0o777
+            if p.is_file():
+                out.append((rel, "f", mode, hashlib.sha256(p.read_bytes()).hexdigest()))
+            elif p.is_dir():
+                out.append((rel, "d", mode, ""))
+        return out
+
+    def set_readonly(root):
+        for p in sorted(root.rglob("*"), reverse=True):
+            p.chmod(0o555 if p.is_dir() else 0o444)
+        root.chmod(0o555)
+
+    def set_writable(root):
+        root.chmod(0o755)
+        for p in sorted(root.rglob("*")):
+            p.chmod(0o755 if p.is_dir() else 0o644)
+
+    with tempfile.TemporaryDirectory() as td:
+        td = Path(td)
+        db = td / "hg38"
+        shutil.copytree(ROOT / "test/resources/LOLACore/hg38", db)
+        set_readonly(db)
+        before = snapshot(db)
+        tmpdir = td / "rtmp"
+        tmpdir.mkdir()
+        env = probe_env.copy()
+        env["TMPDIR"] = str(tmpdir)
+        query = ROOT / "test/data/CorcesATAC/Bcell_open_regions.bed"
+        background = ROOT / "test/data/CorcesATAC/all_regions.bed"
+        script = str(SCRIPTS / "region_enrichment_analysis_LOLA.R")
+        args = [rscript, script, str(query), str(background), str(db),
+                str(td / "real.csv"), "LOLACore", "hg38", "Bcell"]
+        try:
+            p = run(args, env=env)
+            check(p.returncode == 0,
+                  "real LOLA 1.32 failed on read-only DB with scratch staging: %s%s" % (
+                      p.stdout, p.stderr))
+            out = td / "real.csv"
+            check(out.exists() and out.stat().st_size > 0,
+                  "real LOLA 1.32 produced no result on read-only DB")
+            check(snapshot(db) == before,
+                  "real LOLA 1.32 wrote into the read-only reference DB")
+
+            # Two concurrent real LOLA processes on one shared read-only DB.
+            procs = []
+            for idx in range(2):
+                p_out = td / ("real_par%d.csv" % idx)
+                procs.append((subprocess.Popen(
+                    [rscript, script, str(query), str(background), str(db),
+                     str(p_out), "LOLACore", "hg38", "Bcell"],
+                    cwd=str(ROOT), env=env, stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE, text=True), p_out))
+            for proc, p_out in procs:
+                so, se = proc.communicate(timeout=180)
+                check(proc.returncode == 0 and p_out.exists() and p_out.stat().st_size > 0,
+                      "real LOLA 1.32 parallel instance failed: %s%s" % (so, se))
+            check(snapshot(db) == before,
+                  "parallel real LOLA 1.32 wrote into the reference DB")
+            leftovers = list(tmpdir.rglob("lola-db-scratch-*"))
+            check(not leftovers, "real LOLA scratch directories were not cleaned: %r" % leftovers)
+
+            # Mutation proof: old direct loadRegionDB writes sizes/cache into DB.
+            mut = td / "mutated_real_LOLA.R"
+            shutil.copy(SCRIPTS / "empty_result.R", td / "empty_result.R")
+            src = (SCRIPTS / "region_enrichment_analysis_LOLA.R").read_text(encoding="utf-8")
+            mutated = re.sub(
+                r"database <- local\(\{.*?\n\}\)",
+                "database <- loadRegionDB(file.path(database_path), useCache = FALSE)",
+                src, count=1, flags=re.S)
+            check(mutated != src, "real LOLA mutation failed to bypass scratch staging")
+            mut.write_text(mutated, encoding="utf-8")
+            mut_db = td / "hg38_mut"
+            shutil.copytree(ROOT / "test/resources/LOLACore/hg38", mut_db)
+            p_mut = run([rscript, str(mut), str(query), str(background), str(mut_db),
+                         str(td / "real_mut.csv"), "LOLACore", "hg38", "Bcell"], env=env)
+            wrote = (mut_db / "sizes.txt").exists() or list(mut_db.rglob("*_files.RData")) != []
+            check(p_mut.returncode == 0 and wrote,
+                  "mutation: old direct LOLA load did not write cache/sizes into DB: %s%s" % (
+                      p_mut.stdout, p_mut.stderr))
+        finally:
+            set_writable(db)
 
 
 def test_rcistarget_script_branches():
@@ -305,6 +456,17 @@ def test_rcistarget_script_branches():
         check("motif_a (TF1)" in text, "RcisTarget description formatting wrong: %r" % text[:200])
         check("Bcell" in text, "RcisTarget output missing gene set name: %r" % text[:200])
         check(not marker(res).exists(), "RcisTarget success left an empty-result marker")
+
+        zero_res = td / "zero.csv"
+        zero_res.write_text("stale,row\n1,2\n", encoding="utf-8")
+        p_zero = run([rscript, script, str(genes), str(background), str(db), str(motif),
+                      str(zero_res)] + tail,
+                     env=r_env(lib, {"STUB_RCISTARGET_MODE": "zero_rows"}))
+        zero_text = zero_res.read_text(encoding="utf-8") if zero_res.exists() else ""
+        check(p_zero.returncode == 0 and zero_res.exists() and zero_res.stat().st_size > 0
+              and "motif" in zero_text and marker(zero_res).exists(),
+              "RcisTarget zero-row result was not published as marked header-only CSV: %s%s" % (
+                  p_zero.stdout, p_zero.stderr))
 
         # empty query / empty background / zero overlap early exits -> empty output, exit 0
         empty = td / "empty.txt"
@@ -346,15 +508,19 @@ def test_process_results_pycisTarget_branches():
     script = str(SCRIPTS / "process_results_pycisTarget.py")
     with tempfile.TemporaryDirectory() as td:
         td = Path(td)
-        # 0-byte HDF5 fail-closed branch is stdlib-only
+        # 0-byte HDF5 fail-closed branch is stdlib-only; stale outputs and
+        # markers must be cleared before the failure.
         empty = td / "empty.hdf5"
         empty.write_bytes(b"")
         outs = [td / "m.csv", td / "h.csv", td / "c.csv"]
+        for o in outs:
+            o.write_text("stale,row\n1,2\n", encoding="utf-8")
+            write_marker(o, "stale marker")
         p = run([sys.executable, script, str(empty)] + [str(o) for o in outs] +
                 ["REGION", "Direct_annot"])
         check(p.returncode != 0, "process_results_pycisTarget empty HDF5 did not fail")
-        check(not any(o.exists() for o in outs),
-              "process_results_pycisTarget empty HDF5 created outputs")
+        check(not any(o.exists() for o in outs) and not any(marker(o).exists() for o in outs),
+              "process_results_pycisTarget empty HDF5 left stale outputs/markers")
 
         if importlib.util.find_spec("pandas") is None:
             print("SKIP: pandas unavailable; process_results_pycisTarget success branch skipped")
@@ -363,10 +529,18 @@ def test_process_results_pycisTarget_branches():
         (stub / "pycistarget").mkdir(parents=True)
         (stub / "pycistarget" / "__init__.py").write_text("", encoding="utf-8")
         (stub / "pycistarget" / "input_output.py").write_text(
+            "import os\n"
             "import pandas as pd\n"
             "class _Group: pass\n"
             "def read_hdf5(path):\n"
             "    g = _Group()\n"
+            "    if os.environ.get('STUB_PYCISTARGET_EMPTY') == '1':\n"
+            "        g.motif_enrichment = pd.DataFrame(\n"
+            "            {'Direct_annot': [], 'AUC': [], 'NES': [], 'nEnrGenes': []},\n"
+            "            index=pd.Index([], name='motif'))\n"
+            "        g.motif_hits = {'database': [], 'region_set': []}\n"
+            "        g.cistromes = {'database': [], 'region_set': []}\n"
+            "        return {'REGION': g}\n"
             "    g.motif_enrichment = pd.DataFrame(\n"
             "        {'Direct_annot': ['TF1'], 'AUC': [0.1], 'NES': [4.0], 'nEnrGenes': [2]},\n"
             "        index=pd.Index(['motif_a'], name='motif'))\n"
@@ -388,6 +562,50 @@ def test_process_results_pycisTarget_branches():
               "process_results_pycisTarget hits CSV missing data")
         check(outs[2].exists() and "db1" in outs[2].read_text(encoding="utf-8"),
               "process_results_pycisTarget cistromes CSV missing data")
+        check(not any(marker(o).exists() for o in outs),
+              "process_results_pycisTarget nonempty result left empty markers")
+
+        # Legitimate zero-row HDF5 result -> header-only CSVs + .empty markers
+        zero_outs = [td / "zm.csv", td / "zh.csv", td / "zc.csv"]
+        for o in zero_outs:
+            o.write_text("stale,row\n1,2\n", encoding="utf-8")
+        env_zero = dict(env)
+        env_zero["STUB_PYCISTARGET_EMPTY"] = "1"
+        pz = run([sys.executable, script, str(hdf5)] + [str(o) for o in zero_outs] +
+                 ["REGION", "Direct_annot"], env=env_zero)
+        check(pz.returncode == 0,
+              "process_results_pycisTarget zero-row result failed: %s%s" % (pz.stdout, pz.stderr))
+        check(all(o.exists() and o.stat().st_size > 0 and marker(o).exists()
+                  for o in zero_outs),
+              "process_results_pycisTarget zero-row result was not marked header-only CSVs")
+        check("stale" not in zero_outs[0].read_text(encoding="utf-8")
+              and "Direct_annot" in zero_outs[0].read_text(encoding="utf-8"),
+              "process_results_pycisTarget zero-row motif CSV lacks header/stale cleanup")
+        # A subsequent nonempty run clears the markers
+        pn = run([sys.executable, script, str(hdf5)] + [str(o) for o in zero_outs] +
+                 ["REGION", "Direct_annot"], env=env)
+        check(pn.returncode == 0 and all(not marker(o).exists() for o in zero_outs),
+              "process_results_pycisTarget nonempty rerun left stale zero-row markers")
+
+        # Mutation proof: old direct to_csv writes unmarked header-only CSVs.
+        src_ps = (SCRIPTS / "process_results_pycisTarget.py").read_text(encoding="utf-8")
+        mut_ps = src_ps.replace(
+            "from result_io import clear_output, write_csv_result",
+            "from result_io import clear_output")
+        mut_ps = re.sub(
+            r'write_csv_result\((\w+), (\w+), index=True,\s*\n\s*reason="[^"]*"\)',
+            r"\2.to_csv(\1)", mut_ps)
+        mut_path = td / "mutated_process.py"
+        mut_path.write_text(mut_ps, encoding="utf-8")
+        mut_outs = [td / "mm.csv", td / "mh.csv", td / "mc.csv"]
+        env_mut = dict(env_zero)
+        env_mut["PYTHONPATH"] = str(SCRIPTS) + os.pathsep + env_mut.get("PYTHONPATH", "")
+        pm = run([sys.executable, str(mut_path), str(hdf5)] + [str(o) for o in mut_outs] +
+                 ["REGION", "Direct_annot"], env=env_mut)
+        check(pm.returncode == 0 and all(o.exists() for o in mut_outs)
+              and not any(marker(o).exists() for o in mut_outs),
+              "mutation: old pycisTarget direct-write did not reproduce unmarked zero-row outputs: %s%s" % (
+                  pm.stdout, pm.stderr))
 
 
 def test_enrichment_plot_script_branches():
@@ -446,14 +664,13 @@ def test_enrichment_plot_script_branches():
         check(p.returncode == 0 and out.exists() and out.stat().st_size > 0,
               "enrichment_plot.R pycisTarget numeric branch failed: %s%s" % (p.stdout, p.stderr))
 
-        # marked zero-byte and header-only branches produce message plots
-        for label, content, marked in (("empty", "", True),
-                                       ("header-only", "Term,Overlap,P_value,Adjusted_P_value,Odds_Ratio,Gene_set\n", False)):
+        # marked zero-byte and marked header-only branches produce message plots
+        for label, content in (("empty", ""),
+                               ("header-only-marked", "Term,Overlap,P_value,Adjusted_P_value,Odds_Ratio,Gene_set\n")):
             inp = td / (label + ".csv")
             inp.write_text(content, encoding="utf-8")
-            if marked:
-                write_marker(inp)
-            out = td / ("MsgBcell_DB.png")
+            write_marker(inp)
+            out = td / "MsgBcell_DB.png"
             if out.exists():
                 out.unlink()
             p = run([rscript, script, str(inp), str(out), "ORA_GSEApy", "DB", "MsgBcell",
@@ -461,14 +678,16 @@ def test_enrichment_plot_script_branches():
             check(p.returncode == 0 and out.exists() and out.stat().st_size > 0,
                   "enrichment_plot.R %s branch failed: %s%s" % (label, p.stdout, p.stderr))
 
-        # Failure injection: bare zero-byte result (no marker) must fail closed
-        bare = td / "bare_empty.csv"
-        bare.write_text("", encoding="utf-8")
-        out_bare = td / "Bare_DB.png"
-        p_bare = run([rscript, script, str(bare), str(out_bare), "ORA_GSEApy", "DB", "Bare",
-                      "scripts/utils.R", "25"] + TOOL_COLUMNS["ORA_GSEApy"], env=env)
-        check(p_bare.returncode != 0 and not out_bare.exists(),
-              "enrichment_plot.R accepted bare zero-byte result without marker")
+        # Unmarked header-only result and bare zero-byte result fail closed
+        for label, content in (("bare_empty", ""),
+                               ("header-only-unmarked", "Term,Overlap,P_value,Adjusted_P_value,Odds_Ratio,Gene_set\n")):
+            inp = td / (label + ".csv")
+            inp.write_text(content, encoding="utf-8")
+            out_bare = td / (label + ".png")
+            p_bare = run([rscript, script, str(inp), str(out_bare), "ORA_GSEApy", "DB", "Bare",
+                          "scripts/utils.R", "25"] + TOOL_COLUMNS["ORA_GSEApy"], env=env)
+            check(p_bare.returncode != 0 and not out_bare.exists(),
+                  "enrichment_plot.R accepted %s without marker" % label)
 
         # Schema check: nonempty result missing required columns fails closed
         bad_schema = td / "bad_schema.csv"
@@ -493,10 +712,17 @@ def test_enrichment_plot_script_branches():
 
 
 GREAT_STUB_R = r'''
-read_gmt <- function(...) stop("stub read_gmt should not be called on empty input")
-great <- function(...) stop("stub great should not be called on empty input")
-getEnrichmentTable <- function(...) stop("stub getEnrichmentTable should not be called")
+read_gmt <- function(...) list(Path = c("GENE1"))
+great <- function(...) list(stub = TRUE)
+getEnrichmentTable <- function(...) data.frame(
+  id = character(0), description = character(0),
+  p_value_hyper = numeric(0), p_adjust_hyper = numeric(0),
+  fold_enrichment_hyper = numeric(0), observed_region_hits = integer(0),
+  stringsAsFactors = FALSE)
 getRegionGeneAssociations <- function(...) stop("stub getRegionGeneAssociations should not be called")
+'''
+RTracklayer_STUB_R = r'''
+import <- function(...) list()
 '''
 
 
@@ -513,7 +739,7 @@ def test_great_script_branches():
                              ["read_gmt", "great", "getEnrichmentTable",
                               "getRegionGeneAssociations"], GREAT_STUB_R)
         install_stub_package(td, lib, "GenomicRanges", [], "")
-        install_stub_package(td, lib, "rtracklayer", [], "")
+        install_stub_package(td, lib, "rtracklayer", ["import"], RTracklayer_STUB_R)
         install_stub_package(td, lib, "data.table", ["fwrite"], DATA_TABLE_STUB_R)
         empty = td / "empty.bed"
         empty.write_text("", encoding="utf-8")
@@ -534,6 +760,17 @@ def test_great_script_branches():
                   and marker(out).exists(),
                   "GREAT %s early exit did not write a marked empty output: %s%s" % (
                       label, p.stdout, p.stderr))
+
+        zero_out = td / "great_zero.csv"
+        zero_out.write_text("stale,row\n1,2\n", encoding="utf-8")
+        p_zero = run([rscript, great_script, str(nonempty), str(nonempty), str(db),
+                      str(zero_out), "hg38", "1", "0", "basalPlusExt", "5000", "1000",
+                      "1000000", "1", "p_adjust_hyper", "0.01"], env=r_env(lib))
+        zero_text = zero_out.read_text(encoding="utf-8") if zero_out.exists() else ""
+        check(p_zero.returncode == 0 and zero_out.exists() and zero_out.stat().st_size > 0
+              and "p_adjust_hyper" in zero_text and marker(zero_out).exists(),
+              "GREAT zero-row result was not published as marked header-only CSV: %s%s" % (
+                  p_zero.stdout, p_zero.stderr))
 
         assoc_script = str(SCRIPTS / "region_gene_association_GREAT.R")
         genes = td / "genes.txt"
@@ -585,12 +822,25 @@ def test_overview_plot_branches():
               and spec.exists() and spec.stat().st_size > 0,
               "overview_plot.R marked-empty branch failed: %s%s" % (p.stdout, p.stderr))
 
-        # Bare zero-byte aggregate (no marker) must fail closed
-        bare = td / "bare.csv"
-        bare.write_text("", encoding="utf-8")
-        p_bare = run([rscript, script, str(bare), str(td / "bt.png"), str(td / "bs.png")] + base_args, env=env)
-        check(p_bare.returncode != 0 and not (td / "bt.png").exists(),
-              "overview_plot.R accepted bare zero-byte aggregated result without marker")
+        # Marked header-only aggregate is legitimate empty -> message plots
+        hdr = td / "header.csv"
+        hdr.write_text("name,Term,P_value,Adjusted_P_value,Odds_Ratio\n", encoding="utf-8")
+        write_marker(hdr, "test marked header-only aggregate")
+        top_h = td / "ht.png"
+        spec_h = td / "hs.png"
+        p_hdr = run([rscript, script, str(hdr), str(top_h), str(spec_h)] + base_args, env=env)
+        check(p_hdr.returncode == 0 and top_h.exists() and spec_h.exists(),
+              "overview_plot.R marked header-only branch failed: %s%s" % (p_hdr.stdout, p_hdr.stderr))
+
+        # Bare zero-byte and unmarked header-only aggregates fail closed
+        for label, content in (("bare", ""),
+                               ("header-unmarked", "name,Term,P_value,Adjusted_P_value,Odds_Ratio\n")):
+            bad = td / (label + ".csv")
+            bad.write_text(content, encoding="utf-8")
+            p_bad = run([rscript, script, str(bad), str(td / (label + "t.png")),
+                         str(td / (label + "s.png"))] + base_args, env=env)
+            check(p_bad.returncode != 0 and not (td / (label + "t.png")).exists(),
+                  "overview_plot.R accepted %s aggregate without marker" % label)
 
         # Nonempty but missing required schema columns must fail closed
         schema = td / "schema.csv"
@@ -609,6 +859,7 @@ TOOL_COLUMNS = {
 
 def main():
     for t in (test_lola_script_branches,
+              test_lola_real_cache,
               test_rcistarget_script_branches,
               test_great_script_branches,
               test_process_results_pycisTarget_branches,

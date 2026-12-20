@@ -46,16 +46,16 @@ adjp_th <- as.numeric(commandArgs(trailingOnly = TRUE)[14])
 cluster_flag <- as.logical(as.numeric(commandArgs(trailingOnly = TRUE)[15]))
 plot_context <- paste(tool, database, group, sep = " | ")
 
-# stop early if results are empty, but only with the producer's explicit
-# legitimate-empty marker (a bare zero-byte file is a truncated/failed write)
-if(file.size(results_all_path) == 0L){
-    if (!has_legitimate_empty_marker(results_all_path)){
-        stop(sprintf("aggregated result '%s' is zero bytes without a legitimate-empty marker (%s); possible truncated/failed write",
-                     results_all_path, empty_marker_path(results_all_path)))
-    }
-    make_message_plot(plot_path_topTerms, "No results found\naggregated result file is empty (legitimate zero-result)", plot_context)
-    make_message_plot(plot_path_specificTerms, "No results found\naggregated result file is empty (legitimate zero-result)", plot_context)
+# A legitimate empty/zero-row result is accepted only with the producer's
+# explicit .empty marker; unmarked zero-byte or header-only files fail closed.
+if (has_legitimate_empty_marker(results_all_path)){
+    make_message_plot(plot_path_topTerms, "No results found\naggregated result is legitimately empty", plot_context)
+    make_message_plot(plot_path_specificTerms, "No results found\naggregated result is legitimately empty", plot_context)
     quit(save = "no", status = 0)
+}
+if(file.size(results_all_path) == 0L){
+    stop(sprintf("aggregated result '%s' is zero bytes without a legitimate-empty marker (%s); possible truncated/failed write",
+                 results_all_path, empty_marker_path(results_all_path)))
 }
 
 # load aggregated result dataframe and validate required schema columns
@@ -67,9 +67,8 @@ if (length(missing_cols) > 0L){
                  results_all_path, paste(missing_cols, collapse=", ")))
 }
 if (nrow(results_all) == 0L){
-    make_message_plot(plot_path_topTerms, "No results found\naggregated result has no rows", plot_context)
-    make_message_plot(plot_path_specificTerms, "No results found\naggregated result has no rows", plot_context)
-    quit(save = "no", status = 0)
+    stop(sprintf("aggregated result '%s' is header-only without a legitimate-empty marker (%s); possible truncated/invalid write",
+                 results_all_path, empty_marker_path(results_all_path)))
 }
 
 # stop early if results consist of only one query

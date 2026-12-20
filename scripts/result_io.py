@@ -1,11 +1,12 @@
 """Output helpers shared by the enrichment scripts.
 
 Every result-producing rule writes its declared output atomically, and
-zero-result paths write a zero-byte output PLUS an explicit sidecar marker
-(``<output>.empty``) containing the reason.  Downstream consumers accept an
-empty file only when that marker is present, so a truncated/failed write
-(zero bytes without a marker) fails closed instead of being mistaken for a
-legitimate zero-result sample.  Non-empty writes remove any stale marker.
+zero-result paths write either a zero-byte output or a header-only (zero-row)
+table PLUS an explicit sidecar marker (``<output>.empty``) containing the
+reason.  Downstream consumers accept an empty/zero-row input only when that
+marker is present, so a truncated/failed write (zero bytes or header-only
+without a marker) fails closed instead of being mistaken for a legitimate
+zero-result sample.  Non-empty writes remove any stale marker.
 """
 import os
 import tempfile
@@ -74,13 +75,8 @@ def clear_output(path):
     _remove(marker_path(path))
 
 
-def write_empty_output(path, reason=""):
-    """Atomically write a legitimate zero-byte result plus its marker.
-
-    The marker distinguishes an intentional zero-result exit from a truncated
-    or failed write.  Any previous non-empty rows/marker are replaced.
-    """
-    _atomic_write_text(path, _truncate, clear_marker=True)
+def write_empty_marker(path, reason=""):
+    """Atomically write the legitimate-empty sidecar marker for path."""
     text = EMPTY_MARKER_HEADER + "\n"
     if reason:
         text += "reason: %s\n" % reason
@@ -90,6 +86,32 @@ def write_empty_output(path, reason=""):
             fh.write(text)
 
     _atomic_write_text(marker_path(path), writer, clear_marker=False)
+
+
+def write_empty_output(path, reason=""):
+    """Atomically write a legitimate zero-byte result plus its marker.
+
+    The marker distinguishes an intentional zero-result exit from a truncated
+    or failed write.  Any previous non-empty rows/marker are replaced.
+    """
+    _atomic_write_text(path, _truncate, clear_marker=True)
+    write_empty_marker(path, reason)
+
+
+def write_csv_result(path, frame, index=True, reason="zero-row table result"):
+    """Atomically write a DataFrame CSV and add/clear the empty marker.
+
+    A zero-row DataFrame is written as a header-only (schema-preserving) CSV
+    plus the legitimate-empty marker; a non-empty frame clears any stale
+    marker.
+    """
+    atomic_write_csv(path, frame, index=index)
+    try:
+        nrows = int(frame.shape[0])
+    except (AttributeError, IndexError, TypeError):
+        nrows = 0
+    if nrows == 0:
+        write_empty_marker(path, reason)
 
 
 def has_empty_marker(path):
@@ -105,14 +127,17 @@ def has_empty_marker(path):
 def validate_result_input(path, label="result"):
     """Return True for data, False for a marked legitimate-empty file.
 
-    Raises ValueError for a zero-byte file WITHOUT the sidecar marker (the
-    signature of a truncated/failed writer) or for a missing file.
+    A sidecar marker makes either a zero-byte file or a header-only/zero-row
+    table authoritative as legitimate empty.  Raises ValueError for a missing
+    file or for a bare zero-byte file WITHOUT the marker (truncated/failed
+    write).  Consumers still parse non-empty data and reject unmarked
+    header-only tables.
     """
     if not os.path.isfile(path):
         raise ValueError("%s '%s' does not exist" % (label, path))
+    if has_empty_marker(path):
+        return False
     if os.path.getsize(path) == 0:
-        if has_empty_marker(path):
-            return False
         raise ValueError(
             "%s '%s' is zero bytes without a legitimate-empty marker (%s); "
             "possible truncated/failed write" % (label, path, marker_path(path)))

@@ -60,28 +60,27 @@ effect_col <- commandArgs(trailingOnly = TRUE)[10]
 overlap_col <- commandArgs(trailingOnly = TRUE)[11]
 term_col <- commandArgs(trailingOnly = TRUE)[12]
 
-# load enrichment result
-if (file.size(enrichment_result_path) != 0L){
-    enrichment_result <- data.frame(fread(file.path(enrichment_result_path), header=TRUE))
-    required_cols <- c(pval_col, adjp_col, effect_col, overlap_col, term_col)
-    missing_cols <- setdiff(required_cols, names(enrichment_result))
-    if (length(missing_cols) > 0L){
-        stop(sprintf("enrichment result '%s' lacks required column(s): %s (possible truncated/invalid write)",
-                     enrichment_result_path, paste(missing_cols, collapse=", ")))
-    }
-}else{
-    if (!has_legitimate_empty_marker(enrichment_result_path)){
-        stop(sprintf("enrichment result '%s' is zero bytes without a legitimate-empty marker (%s); possible truncated/failed write",
-                     enrichment_result_path, empty_marker_path(enrichment_result_path)))
-    }
-    make_message_plot(enrichment_plot_path, "No results found\nenrichment result file is empty (legitimate zero-result)", plot_context)
+# load enrichment result: a legitimate empty/zero-row result is accepted only
+# with the producer's explicit .empty marker; unmarked zero-byte or
+# header-only files fail closed as truncated/invalid writes.
+if (has_legitimate_empty_marker(enrichment_result_path)){
+    make_message_plot(enrichment_plot_path, "No results found\nenrichment result is legitimately empty", plot_context)
     quit(save = "no", status = 0)
 }
-
-# stop early for header-only or empty result tables
+if (file.size(enrichment_result_path) == 0L){
+    stop(sprintf("enrichment result '%s' is zero bytes without a legitimate-empty marker (%s); possible truncated/failed write",
+                 enrichment_result_path, empty_marker_path(enrichment_result_path)))
+}
+enrichment_result <- data.frame(fread(file.path(enrichment_result_path), header=TRUE))
+required_cols <- c(pval_col, adjp_col, effect_col, overlap_col, term_col)
+missing_cols <- setdiff(required_cols, names(enrichment_result))
+if (length(missing_cols) > 0L){
+    stop(sprintf("enrichment result '%s' lacks required column(s): %s (possible truncated/invalid write)",
+                 enrichment_result_path, paste(missing_cols, collapse=", ")))
+}
 if (nrow(enrichment_result) == 0L){
-    make_message_plot(enrichment_plot_path, "No results found\nenrichment result has no rows", plot_context)
-    quit(save = "no", status = 0)
+    stop(sprintf("enrichment result '%s' is header-only without a legitimate-empty marker (%s); possible truncated/invalid write",
+                 enrichment_result_path, empty_marker_path(enrichment_result_path)))
 }
 
 top_n <- min(top_n, nrow(enrichment_result))

@@ -106,7 +106,8 @@ def test_lola_odds_ratio():
           "Fisher OR fixture must differ clearly from the b/c overwrite")
     src = (SCRIPTS / "region_enrichment_analysis_LOLA.R").read_text(encoding="utf-8")
     check("runLOLA(" in src, "LOLA script missing runLOLA(")
-    check("useCache = FALSE" in src, "LOLA script must pass useCache = FALSE")
+    check("useCache = FALSE" in src and "stage_lola_db" in src,
+          "LOLA script must stage a scratch DB and pass useCache = FALSE")
     check(not re.search(r"res\$oddsRatio\s*<-", src),
           "LOLA script still reassigns res$oddsRatio")
     check(not re.search(r"res\$b\s*/\s*res\$c", src),
@@ -284,6 +285,7 @@ def test_ora_two_run():
         check(p4.returncode == 0 and out.stat().st_size == 0 and RIO.has_empty_marker(str(out)),
               "ORA missing-query early exit left stale rows/marker missing")
         if importlib.util.find_spec("pandas") is not None:
+            RIO.clear_output(str(q))
             q.write_text("GENE1\nGENE2\n", encoding="utf-8")
             out.write_text("stale,row\n1,2\n", encoding="utf-8")
             p5 = run_script(args, stub, "raise")
@@ -368,6 +370,8 @@ def test_aggregate_two_run():
         if importlib.util.find_spec("pandas") is None:
             print("SKIP: pandas unavailable; aggregate nonempty->empty test skipped")
             return
+        RIO.clear_output(str(a))
+        RIO.clear_output(str(b))
         a.write_text(",Term,P_value\n0,T1,0.01\n", encoding="utf-8")
         b.write_text(",Term,P_value\n0,T2,0.02\n", encoding="utf-8")
         p1 = run_script(args)
@@ -388,6 +392,12 @@ def test_aggregate_two_run():
         p_hdr = run_script(args)
         check(p_hdr.returncode != 0 and not out.exists(),
               "aggregate accepted a header-only input as a valid result")
+        # The same header-only input WITH the producer marker is legitimate empty
+        RIO.write_empty_marker(str(a), "test marked header-only input")
+        p_hdr_marked = run_script(args)
+        check(p_hdr_marked.returncode == 0 and out.exists() and out.stat().st_size == 0
+              and RIO.has_empty_marker(str(out)),
+              "aggregate rejected marked header-only input or failed to mark empty output")
 
         # pycisTarget nonempty branch aggregates motif_hits/cistromes too
         pc = td / "pc"

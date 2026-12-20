@@ -352,8 +352,10 @@ def parse_env_spec(path):
 def check_audit_regressions(main_cfg):
     lola = text("scripts/region_enrichment_analysis_LOLA.R")
     check("runLOLA(" in lola, "LOLA script no longer calls runLOLA()")
+    check("stage_lola_db" in lola and "lola-db-scratch-" in lola,
+          "LOLA script must stage a per-process scratch DB (real LOLA writes sizes/cache)")
     check(re.search(r"loadRegionDB\([^\n]*useCache\s*=\s*FALSE", lola) is not None,
-          "LOLA script must call loadRegionDB(..., useCache = FALSE) to avoid cache races")
+          "LOLA script should load from the scratch DB with useCache = FALSE")
     check(not re.search(r"res\$oddsRatio\s*<-", lola),
           "LOLA script overwrites runLOLA()'s oddsRatio column")
     check(not re.search(r"res\$b\s*/\s*res\$c", lola),
@@ -391,6 +393,30 @@ def check_audit_regressions(main_cfg):
     prep = text("scripts/prepare_databases_GSEApy.py")
     check("sys.exit(1)" in prep, "prepare_databases_GSEApy.py must exit nonzero on unsupported extension")
     check("sys.stderr" in prep, "prepare_databases_GSEApy.py should report the unsupported extension on stderr")
+
+    export_mod = text("modules/export.oxoflow")
+    exp_match = re.search(
+        r'\[\[rules\]\]\s*\nname = "config_export".*?(?=\n\[\[rules\]\]|\Z)',
+        export_mod, re.S)
+    check(exp_match is not None, "config_export rule block not found")
+    if exp_match:
+        exp_block = exp_match.group(0)
+        check("export_effective_config.py" in exp_block,
+              "config_export must render the runtime-effective config")
+        missing_refs = [k for k in main_cfg if "{config.%s}" % k not in exp_block]
+        check(not missing_refs,
+              "config_export shell lacks config dependency references: %s" % missing_refs)
+    proc_src = text("scripts/process_results_pycisTarget.py")
+    for token in ("clear_output", "write_csv_result"):
+        check(token in proc_src,
+              "process_results_pycisTarget.py must use %s for marker/atomic protocol" % token)
+    for rel in ("scripts/region_enrichment_analysis_LOLA.R",
+                "scripts/region_enrichment_analysis_GREAT.R",
+                "scripts/region_gene_association_GREAT.R",
+                "scripts/gene_enrichment_analysis_RcisTarget.R"):
+        src = text(rel)
+        check("write_empty_result" in src and "write_table_result" in src,
+              "%s must use marker-aware result writers" % rel)
 
     annot = main_cfg.get("pycistarget_annotations_to_use")
     check(isinstance(annot, str) and bool(annot.strip()),

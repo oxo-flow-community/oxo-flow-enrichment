@@ -125,5 +125,5 @@ tb <- getEnrichmentTable(res, min_region_hits = 0)
 tb$description <- paste(tb$description, tb$id)
 # annotate (near) significant enrichments with features
 tb <- annot_terms_with_features(res, tb)
-fwrite(as.data.frame(tb), file=file.path(result_path), row.names=FALSE)
-unlink(empty_marker_path(result_path))
+write_table_result(tb, result_path,
+                   reason="GREAT returned zero-row enrichment table")
