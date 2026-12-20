@@ -4,7 +4,8 @@
 import os
 import sys
 
-from result_io import atomic_write_csv, write_empty_output
+from result_io import (atomic_write_csv, clear_output,
+                       validate_result_input, write_empty_output)
 
 # Port of upstream workflow/scripts/gene_ORA_GSEApy.py.
 # snakemake.input['query_genes'|'background_genes'|'database'],
@@ -42,31 +43,34 @@ dir_results = os.path.dirname(result_path)
 if dir_results and not os.path.exists(dir_results):
     os.makedirs(dir_results, exist_ok=True)
 
-# Clear any stale result from an earlier run; all zero-result/early exits
-# leave an empty file and the success path atomically replaces it.
-write_empty_output(result_path)
+# Clear any stale result/marker from an earlier run; all zero-result/early
+# exits write an explicit empty-result marker and the success path atomically
+# replaces the output (clearing the marker).
+clear_output(result_path)
 
 # check if genes file exists & load or handle exception
 if os.path.exists(query_genes_path):
-    genes = open(query_genes_path, "r")
-    gene_list = genes.read()
-    gene_list = gene_list.split('\n')
-    gene_list.remove('')
-    genes.close()
+    if not validate_result_input(query_genes_path, "query genes"):
+        gene_list = []
+    else:
+        with open(query_genes_path, "r", encoding="utf-8") as genes:
+            gene_list = [line.strip() for line in genes if line.strip()]
 else:
-    with open(os.path.join(dir_results,"no_genes_found.txt"), 'w') as f:
+    with open(os.path.join(dir_results, "no_genes_found.txt"), "w") as f:
         f.write('no genes found')
-    quit()
+    write_empty_output(result_path, "query genes file missing")
+    sys.exit(0)
 
-# load background genes
-bg_file = open(background_genes_path, "r")
-background = bg_file.read()
-background = background.split('\n')
-background.remove('')
-bg_file.close()
+# load background genes (zero-byte is accepted only with the producer marker)
+if not validate_result_input(background_genes_path, "background genes"):
+    background = []
+else:
+    with open(background_genes_path, "r", encoding="utf-8") as bg_file:
+        background = [line.strip() for line in bg_file if line.strip()]
 
-# move on if query-genes are empty (output was already cleared above)
-if len(gene_list)==0:
+# move on if query-genes are empty
+if len(gene_list) == 0:
+    write_empty_output(result_path, "empty query gene list")
     sys.exit(0)
 
 # load database .pkl file
@@ -108,8 +112,9 @@ except ValueError:
     import pandas as pd
     res = pd.DataFrame()
 
-# move on if result is empty (output was already cleared above)
-if res.shape[0]==0:
+# move on if result is empty, recording an explicit legitimate-empty marker
+if res.shape[0] == 0:
+    write_empty_output(result_path, "GSEApy returned no enriched terms")
     sys.exit(0)
 
 # annotate used gene set

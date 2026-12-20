@@ -3,6 +3,12 @@ library("LOLA")
 library("GenomicRanges")
 library("data.table")
 
+# Load the empty-result marker helpers relative to this script.
+args_all <- commandArgs(trailingOnly = FALSE)
+file_arg <- grep("^--file=", args_all, value = TRUE)
+script_dir <- if (length(file_arg)) dirname(normalizePath(sub("^--file=", "", file_arg[1]))) else "scripts"
+source(file.path(script_dir, "empty_result.R"))
+
 # Port of upstream workflow/scripts/region_enrichment_analysis_LOLA.R.
 # snakemake@input[["regions"|"background"|"database"]],
 # snakemake@output[["result"]], snakemake@wildcards[["database"|"region_set"]]
@@ -22,9 +28,12 @@ database_name <- commandArgs(trailingOnly = TRUE)[5]
 genome <- commandArgs(trailingOnly = TRUE)[6] #"hg38" "mm10"
 region_set <- commandArgs(trailingOnly = TRUE)[7]
 
+# Remove any stale output/marker from an earlier run.
+clear_output_and_marker(result_path)
+
 # stop early for empty query or background input
 if (file.size(query_regions) == 0L || file.size(background_regions) == 0L) {
-    file.create(result_path)
+    write_empty_result(result_path, "empty query or background region input")
     quit(save = "no", status = 0)
 }
 
@@ -37,8 +46,73 @@ regionSet_query <- readBed(query_regions)
 regionSet_background <- readBed(background_regions)
 
 # requires resources downloaded from: https://databio.org/regiondb
-# requires simpleCache package installed
-database <- loadRegionDB(file.path(database_path))
+# LOLA 1.32.0's readRegionSetAnnotation() ignores loadRegionDB(useCache=...) and
+# writes simpleCache *_files.RData plus sizes.txt into each collection
+# directory (even with useCache=FALSE); it also writes sizes.txt when
+# refreshSizes=TRUE. Loading the reference database directly therefore races
+# across concurrent LOLA instances and fails on read-only reference trees.
+# Stage a per-process scratch DB: copy small metadata files and symlink region
+# files, then let LOLA write any cache/sizes files only inside that scratch
+# directory. The reference DB is never modified and each process is isolated.
+cleanup_lola_scratch <- function(scratch) {
+  if (!dir.exists(scratch)) return(invisible(NULL))
+  # R's recursive unlink follows/chmods symlink targets on some platforms;
+  # remove files/symlinks non-recursively first, then the empty directories.
+  entries <- list.files(scratch, recursive = TRUE, full.names = TRUE,
+                        all.files = TRUE, no.. = TRUE, include.dirs = FALSE)
+  unlink(entries, recursive = FALSE)
+  dirs <- list.dirs(scratch, recursive = TRUE, full.names = TRUE)
+  for (d in rev(dirs)) {
+    unlink(d, recursive = FALSE)
+  }
+  unlink(scratch, recursive = FALSE)
+  invisible(NULL)
+}
+
+stage_lola_db <- function(database_path) {
+  database_path <- normalizePath(database_path, mustWork = TRUE)
+  scratch <- tempfile("lola-db-scratch-")
+  dir.create(scratch, recursive = TRUE, showWarnings = FALSE)
+  if (!dir.exists(scratch)) {
+    stop(sprintf("cannot create LOLA scratch directory '%s'", scratch))
+  }
+  collections <- list.dirs(database_path, full.names = FALSE, recursive = FALSE)
+  if (length(collections) == 0L) {
+    cleanup_lola_scratch(scratch)
+    stop(sprintf("no collections found in LOLA database '%s'", database_path))
+  }
+  for (collection in collections) {
+    src <- file.path(database_path, collection)
+    dst <- file.path(scratch, collection)
+    dir.create(dst, recursive = TRUE, showWarnings = FALSE)
+    entries <- list.files(src, full.names = FALSE, recursive = FALSE)
+    for (entry in entries) {
+      if (entry == "regions" || entry == "sizes.txt" || grepl("\\.RData$", entry)) {
+        next
+      }
+      src_entry <- file.path(src, entry)
+      if (!file.info(src_entry)$isdir) {
+        file.copy(src_entry, file.path(dst, entry), overwrite = TRUE)
+      }
+    }
+    src_regions <- file.path(src, "regions")
+    dst_regions <- file.path(dst, "regions")
+    dir.create(dst_regions, recursive = TRUE, showWarnings = FALSE)
+    if (dir.exists(src_regions)) {
+      for (f in list.files(src_regions, full.names = FALSE, recursive = FALSE)) {
+        file.symlink(normalizePath(file.path(src_regions, f)),
+                     file.path(dst_regions, f))
+      }
+    }
+  }
+  scratch
+}
+
+database <- local({
+  scratch_db <- stage_lola_db(file.path(database_path))
+  on.exit(cleanup_lola_scratch(scratch_db), add = TRUE)
+  loadRegionDB(scratch_db, useCache = FALSE)
+})
 
 ###### LOLA
 
@@ -70,5 +144,6 @@ if (!"oddsRatio" %in% names(res)) {
 # when the optional qvalue package is installed; BH is deterministic here)
 res$qValue <- p.adjust(res$pValue, method = "BH")
 
-# save results
-fwrite(as.data.frame(res), file=file.path(result_path), row.names=FALSE)
+# save results atomically; mark header-only zero-row results
+write_table_result(res, result_path,
+                   reason="LOLA returned zero-row enrichment table")

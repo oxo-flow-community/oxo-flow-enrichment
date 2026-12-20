@@ -17,7 +17,9 @@ library("data.table")
 # source utility functions
 # source("workflow/scripts/utils.R")
 # snakemake@source("./utils.R") # does not work when loaded as module (https://github.com/snakemake/snakemake/issues/2205)
-source(commandArgs(trailingOnly = TRUE)[7])
+utils_path <- commandArgs(trailingOnly = TRUE)[7]
+source(utils_path)
+source(file.path(dirname(utils_path), "empty_result.R"))
 
 # configs
 
@@ -44,15 +46,30 @@ adjp_th <- as.numeric(commandArgs(trailingOnly = TRUE)[14])
 cluster_flag <- as.logical(as.numeric(commandArgs(trailingOnly = TRUE)[15]))
 plot_context <- paste(tool, database, group, sep = " | ")
 
-# stop early if results are empty
-if(file.size(results_all_path) == 0L){
-    make_message_plot(plot_path_topTerms, "No results found\naggregated result file is empty", plot_context)
-    make_message_plot(plot_path_specificTerms, "No results found\naggregated result file is empty", plot_context)
+# A legitimate empty/zero-row result is accepted only with the producer's
+# explicit .empty marker; unmarked zero-byte or header-only files fail closed.
+if (has_legitimate_empty_marker(results_all_path)){
+    make_message_plot(plot_path_topTerms, "No results found\naggregated result is legitimately empty", plot_context)
+    make_message_plot(plot_path_specificTerms, "No results found\naggregated result is legitimately empty", plot_context)
     quit(save = "no", status = 0)
 }
+if(file.size(results_all_path) == 0L){
+    stop(sprintf("aggregated result '%s' is zero bytes without a legitimate-empty marker (%s); possible truncated/failed write",
+                 results_all_path, empty_marker_path(results_all_path)))
+}
 
-# load aggregated result dataframe
+# load aggregated result dataframe and validate required schema columns
 results_all <- data.frame(fread(file.path(results_all_path), header=TRUE))
+required_cols <- c("name", term_col, adjp_col, effect_col)
+missing_cols <- setdiff(required_cols, names(results_all))
+if (length(missing_cols) > 0L){
+    stop(sprintf("aggregated result '%s' lacks required column(s): %s (possible truncated/invalid write)",
+                 results_all_path, paste(missing_cols, collapse=", ")))
+}
+if (nrow(results_all) == 0L){
+    stop(sprintf("aggregated result '%s' is header-only without a legitimate-empty marker (%s); possible truncated/invalid write",
+                 results_all_path, empty_marker_path(results_all_path)))
+}
 
 # stop early if results consist of only one query
 if(length(unique(results_all$name))==1){

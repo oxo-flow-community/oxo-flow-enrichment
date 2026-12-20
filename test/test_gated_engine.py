@@ -5,6 +5,7 @@ Runs when an oxo-flow binary is available (OXO env or PATH).
 """
 import json
 import os
+import re
 import shlex
 import shutil
 import subprocess
@@ -364,12 +365,144 @@ sys.exit(0)
 '''
 
 
+
+
+def _write_export_fixture(td, module_text):
+    """Create a minimal export workflow that declares the full real config."""
+    td = Path(td)
+    shutil.copytree(ROOT / "scripts", td / "scripts")
+    shutil.copytree(ROOT / "config", td / "config")
+    module_text = re.sub(
+        r"\n\[rules\.environment\]\nconda = \"[^\"]+\"\n", "\n", module_text)
+    (td / "export.oxoflow").write_text(module_text, encoding="utf-8")
+    main_text = (ROOT / "main.oxoflow").read_text(encoding="utf-8")
+    start = main_text.index("[config]") + len("[config]")
+    end = main_text.index("\n[defaults]", start)
+    config_section = main_text[start:end]
+    (td / "main.oxoflow").write_text(
+        '[workflow]\n'
+        'name = "export-test"\n'
+        'version = "0.1.0"\n'
+        'description = "export test"\n'
+        '[config]' + config_section + '\n\n'
+        '[[include]]\n'
+        'path = "export.oxoflow"\n',
+        encoding="utf-8")
+
+
+def test_export_effective_config_override():
+    oxo = oxo_bin()
+    if not oxo:
+        print("SKIP: oxo-flow binary unavailable; export override test skipped")
+        return
+    with tempfile.TemporaryDirectory() as td:
+        td = Path(td)
+        _write_export_fixture(td, (ROOT / "modules" / "export.oxoflow").read_text(encoding="utf-8"))
+        custom_ann = td / "custom_annot.csv"
+        custom_ann.write_text("name,features_path,background_name,background_path,group\nCUSTOM,foo,,,TEST\n",
+                              encoding="utf-8")
+        out_dir = td / "override_results"
+        base_overrides = [
+            "project_name=OverrideProj",
+            "result_path=" + str(out_dir),
+            "annotation=" + str(custom_ann),
+        ]
+        proc = subprocess.run(
+            [oxo, "run", "main.oxoflow", "--skip-env-setup"] + base_overrides,
+            cwd=str(td), stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        check(proc.returncode == 0,
+              "export override run failed: %s%s" % (proc.stdout, proc.stderr))
+        exported = out_dir / "configs" / "OverrideProj_config.yaml"
+        text = exported.read_text(encoding="utf-8") if exported.exists() else ""
+        check(exported.exists() and "Effective runtime configuration" in text,
+              "config_export did not write a runtime-effective YAML")
+        check('project_name: "OverrideProj"' in text,
+              "config_export did not reflect project_name override: %r" % text[:400])
+        check('annotation: "%s"' % custom_ann in text,
+              "config_export did not reflect annotation override")
+        check("Corces_CellTypes" not in text,
+              "config_export retained default project_name despite override")
+        annot_out = out_dir / "configs" / "OverrideProj_annot.csv"
+        ann_text = annot_out.read_text(encoding="utf-8") if annot_out.exists() else ""
+        check(annot_out.exists() and ann_text == custom_ann.read_text(encoding="utf-8"),
+              "annot_export did not copy the configured annotation override")
+        check(ann_text != (ROOT / "config" / "annotation.csv").read_text(encoding="utf-8"),
+              "annot_export copied the static template despite annotation override")
+
+        # Incremental rerun on the SAME workdir/result path with changed config
+        # overrides must re-run config_export and update the exported YAML.
+        rerun_overrides = base_overrides + [
+            "genome=mm10", "great_min_gene_set_size=7",
+        ]
+        proc2 = subprocess.run(
+            [oxo, "run", "main.oxoflow", "--skip-env-setup"] + rerun_overrides,
+            cwd=str(td), stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        check(proc2.returncode == 0,
+              "export override rerun failed: %s%s" % (proc2.stdout, proc2.stderr))
+        text2 = exported.read_text(encoding="utf-8") if exported.exists() else ""
+        check('genome: "mm10"' in text2 and "great_min_gene_set_size: 7" in text2,
+              "config_export stayed stale after override rerun: %r" % text2[:500])
+        check('genome: "hg38"' not in text2 and "great_min_gene_set_size: 0" not in text2,
+              "config_export retained old override values after rerun")
+        check("config_export" not in proc2.stdout or "already completed" not in proc2.stdout,
+              "config_export was skipped as already completed on config override rerun")
+
+OLD_EXPORT_MODULE = r'''[workflow]
+name = "old-export-mutation"
+version = "0.1.0"
+description = "old static export mutation"
+
+[[rules]]
+name = "config_export"
+input = ["config/config.yaml"]
+output = ["{config.result_path}/configs/{config.project_name}_config.yaml"]
+shell = "cp {input[0]} {output[0]}"
+
+[[rules]]
+name = "annot_export"
+input = ["config/annotation.csv"]
+output = ["{config.result_path}/configs/{config.project_name}_annot.csv"]
+shell = "cp {input[0]} {output[0]}"
+'''
+
+
+def test_export_old_logic_mutation():
+    oxo = oxo_bin()
+    if not oxo:
+        print("SKIP: oxo-flow binary unavailable; export mutation test skipped")
+        return
+    with tempfile.TemporaryDirectory() as td:
+        td = Path(td)
+        _write_export_fixture(td, OLD_EXPORT_MODULE)
+        custom_ann = td / "custom_annot.csv"
+        custom_ann.write_text("name,features_path\nCUSTOM,foo\n", encoding="utf-8")
+        out_dir = td / "override_results"
+        proc = subprocess.run(
+            [oxo, "run", "main.oxoflow", "--skip-env-setup",
+             "project_name=OverrideProj", "result_path=" + str(out_dir),
+             "annotation=" + str(custom_ann)],
+            cwd=str(td), stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        check(proc.returncode == 0,
+              "old export mutation run failed: %s%s" % (proc.stdout, proc.stderr))
+        exported = out_dir / "configs" / "OverrideProj_config.yaml"
+        text = exported.read_text(encoding="utf-8") if exported.exists() else ""
+        check("OverrideProj" not in text and "Corces_CellTypes" in text,
+              "mutation: old static config copy did not reproduce the provenance mismatch")
+        annot_out = out_dir / "configs" / "OverrideProj_annot.csv"
+        ann_text = annot_out.read_text(encoding="utf-8") if annot_out.exists() else ""
+        check(ann_text != custom_ann.read_text(encoding="utf-8"),
+              "mutation: old annot_export unexpectedly copied the override annotation")
+
+
+
 def main():
     for t in (test_default_gates,
               test_partial_gates,
               test_pycistarget_branch_and_stub_execution,
               test_rcistarget_branch,
-              test_both_branches):
+              test_both_branches,
+              test_export_effective_config_override,
+              test_export_old_logic_mutation):
         t()
     if ERRORS:
         print("gated engine checks FAILED (%d issue(s))" % len(ERRORS))

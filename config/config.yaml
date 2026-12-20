@@ -1,9 +1,10 @@
-# Effective configuration of the oxo-flow-enrichment port.
-# Mirror of [config] in main.oxoflow; exported verbatim by the config_export
-# rule (upstream envs_export.smk rule config_export dumps the in-memory
-# config dict; this file is the oxo-flow equivalent, copied to
-# {result_path}/configs/ for reproducibility). Keep every key/value in sync
-# with [config] in main.oxoflow — test/run.sh asserts the mirror.
+# Checked-in default configuration template and mirror of [config] in
+# main.oxoflow. config_export uses this file for key order/default types and
+# overlays the engine checkpoint's runtime config_snapshot (post-CLI/profile
+# overrides) into {result_path}/configs/{project_name}_config.yaml. If the
+# checkpoint is unavailable, the exporter writes this template explicitly
+# labelled as a CHECKED-IN TEMPLATE FALLBACK. Keep every key/value in sync
+# with [config] in main.oxoflow — test/run.sh / check_static asserts the mirror.
 # Upstream nested dicts (great_parameters, pycistarget_parameters,
 # column_names, adjp_th) are flattened into top-level keys, since oxo-flow
 # config substitution is flat (see README fidelity table).

@@ -5,6 +5,12 @@ library("rGREAT")
 library("data.table")
 library("rtracklayer")
 
+# Load the empty-result marker helpers relative to this script.
+args_all <- commandArgs(trailingOnly = FALSE)
+file_arg <- grep("^--file=", args_all, value = TRUE)
+script_dir <- if (length(file_arg)) dirname(normalizePath(sub("^--file=", "", file_arg[1]))) else "scripts"
+source(file.path(script_dir, "empty_result.R"))
+
 # Port of upstream workflow/scripts/region_gene_association_GREAT.R.
 # snakemake@input[["regions"|"database"]], snakemake@output[["genes"|
 # "associations_table"|"associations_plot"]], snakemake@config[["genome"]],
@@ -34,11 +40,16 @@ if (genome=="hg19" | genome=="hg38"){
     orgdb <- "org.Mm.eg.db"
 }
 
+# Remove stale outputs/markers from an earlier run.
+clear_output_and_marker(gene_path)
+clear_output_and_marker(associations_table_path)
+clear_output_and_marker(associations_plot_path)
+
 # stop early for empty region input
 if (file.size(regions_file) == 0L){
-    file.create(gene_path)
-    file.create(associations_table_path)
-    file.create(associations_plot_path)
+    write_empty_result(gene_path, "empty query region input")
+    write_empty_result(associations_table_path, "empty query region input")
+    write_empty_result(associations_plot_path, "empty query region input")
     quit(save = "no", status = 0)
 }
 
@@ -87,8 +98,11 @@ associations <- getRegionGeneAssociations(res)
 associations_df <- as.data.frame(associations)
 # BED uses 0-based starts; export start in BED-style coordinates for direct comparability to input BED.
 associations_df$start <- associations_df$start - 1
-fwrite(associations_df, file=file.path(associations_table_path), row.names=TRUE)
+write_table_result(associations_df, associations_table_path, row.names=TRUE,
+                   reason="region_gene_association_GREAT returned zero rows")
 
 # save unique associated genes by using mcols(), which returns a DataFrame object containing the metadata columns.
 genes <- unique(unlist(mcols(associations)$annotated_genes))
-write(genes, file.path(gene_path))
+write_lines_result(as.character(genes), gene_path,
+                   reason="region_gene_association_GREAT returned zero genes")
+unlink(empty_marker_path(associations_plot_path))

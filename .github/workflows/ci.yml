@@ -22,6 +22,23 @@ jobs:
         with:
           use-public-rspm: true
 
+      - name: Install R test dependencies (LOLA/plots)
+        uses: r-lib/actions/setup-r-dependencies@v2
+        with:
+          packages: |
+            any::data.table
+            any::reshape2
+            any::ggplot2
+            any::pheatmap
+            any::svglite
+            any::GenomicRanges
+
+      - name: Install pinned real LOLA 1.32.0 and simpleCache 0.4.2
+        run: |
+          Rscript -e 'install.packages("https://cran.r-project.org/src/contrib/Archive/simpleCache/simpleCache_0.4.2.tar.gz", repos = NULL, type = "source")'
+          Rscript -e 'install.packages("https://bioconductor.org/packages/3.18/bioc/src/contrib/LOLA_1.32.0.tar.gz", repos = NULL, type = "source")'
+          Rscript -e 'stopifnot(as.character(packageVersion("LOLA")) == "1.32.0", as.character(packageVersion("simpleCache")) == "0.4.2")'
+
       - name: Install oxo-flow (latest release tarball)
         run: |
           curl -fL -o oxo-flow.tar.gz \
