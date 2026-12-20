@@ -32,6 +32,16 @@ def check(cond, msg):
     return cond
 
 
+def marker(path):
+    return Path(str(path) + ".empty")
+
+
+def write_marker(path, reason="test legitimate empty"):
+    Path(str(path) + ".empty").write_text(
+        "oxo-flow-enrichment: legitimate empty result\nreason: %s\n" % reason,
+        encoding="utf-8")
+
+
 def run(cmd, env=None):
     return subprocess.run(cmd, cwd=str(ROOT), env=env,
                           stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
@@ -70,7 +80,16 @@ def install_stub_package(tmp, lib, name, exports, code):
 
 LOLA_STUB_R = r'''
 readBed <- function(path) list(path = path)
-loadRegionDB <- function(path) list(path = path)
+loadRegionDB <- function(path, useCache = TRUE) {
+  log <- Sys.getenv("STUB_LOLA_LOG")
+  if (nzchar(log)) cat(sprintf("useCache=%s\n", useCache), file = log, append = TRUE)
+  if (isTRUE(useCache)) {
+    # Simulate simpleCache's direct write inside the reference collection.
+    writeLines("cache", file.path(path, "simplecache.rds"))
+    Sys.sleep(0.2)
+  }
+  list(path = path, useCache = useCache)
+}
 runLOLA <- function(query, background, db, cores = 1) {
   if (identical(Sys.getenv("STUB_LOLA_MODE"), "no_odds")) {
     return(data.frame(
@@ -142,17 +161,24 @@ def test_lola_script_branches():
         query.write_text("chr1\t0\t100\n", encoding="utf-8")
         background.write_text("chr1\t200\t300\n", encoding="utf-8")
         script = str(SCRIPTS / "region_enrichment_analysis_LOLA.R")
+        dbdir = td / "LOLACore"
+        dbdir.mkdir()
+        log = td / "lola.log"
         result = td / "out.csv"
-        args = [rscript, script, str(query), str(background), str(td), str(result),
+        args = [rscript, script, str(query), str(background), str(dbdir), str(result),
                 "LOLACore", "hg38", "Bcell"]
 
-        p = run(args, env=r_env(lib))
+        p = run(args, env=r_env(lib, {"STUB_LOLA_LOG": str(log)}))
         check(p.returncode == 0, "LOLA success branch failed: %s%s" % (p.stdout, p.stderr))
         rows = []
         if result.exists() and result.stat().st_size > 0:
             with open(result, newline="", encoding="utf-8") as fh:
                 rows = list(csv.DictReader(fh))
         check(len(rows) == 2, "LOLA success branch did not emit 2 rows (got %d)" % len(rows))
+        check(log.exists() and "useCache=FALSE" in log.read_text(encoding="utf-8"),
+              "LOLA loadRegionDB did not disable simpleCache (useCache=FALSE)")
+        check(not (dbdir / "simplecache.rds").exists(),
+              "LOLA success branch wrote a simpleCache file into the database")
         if len(rows) == 2:
             check(abs(float(rows[0]["oddsRatio"]) - 8.76375) < 1e-3,
                   "LOLA output oddsRatio was not preserved: %r" % rows[0].get("oddsRatio"))
@@ -167,6 +193,58 @@ def test_lola_script_branches():
             check(abs(float(rows[0]["oddsRatio"]) - 5 / 20) > 1,
                   "LOLA oddsRatio unexpectedly equals b/c")
 
+        # Read-only database tree: useCache=FALSE must not attempt a write.
+        ro_db = td / "LOLACore_readonly"
+        ro_db.mkdir()
+        ro_db.chmod(0o555)
+        try:
+            ro_res = td / "ro.csv"
+            p_ro = run([rscript, script, str(query), str(background), str(ro_db),
+                        str(ro_res), "LOLACore", "hg38", "Bcell"], env=r_env(lib))
+            check(p_ro.returncode == 0 and ro_res.exists() and ro_res.stat().st_size > 0,
+                  "LOLA failed on a read-only database path: %s%s" % (p_ro.stdout, p_ro.stderr))
+            check(not (ro_db / "simplecache.rds").exists(),
+                  "LOLA wrote into a read-only database")
+        finally:
+            ro_db.chmod(0o755)
+
+        # Concurrent instances against one database must not write/race cache.
+        par_db = td / "LOLACore_parallel"
+        par_db.mkdir()
+        procs = []
+        par_logs = []
+        for idx in range(2):
+            plog = td / ("par%d.log" % idx)
+            par_logs.append(plog)
+            par_res = td / ("par%d.csv" % idx)
+            procs.append((subprocess.Popen(
+                [rscript, script, str(query), str(background), str(par_db),
+                 str(par_res), "LOLACore", "hg38", "Bcell"],
+                cwd=str(ROOT), env=r_env(lib, {"STUB_LOLA_LOG": str(plog)}),
+                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True), par_res))
+        for proc, par_res in procs:
+            out, err = proc.communicate(timeout=120)
+            check(proc.returncode == 0 and par_res.exists() and par_res.stat().st_size > 0,
+                  "parallel LOLA instance failed: %s%s" % (out, err))
+        check(all(plog.exists() and "useCache=FALSE" in plog.read_text(encoding="utf-8")
+                  for plog in par_logs),
+              "parallel LOLA instance did not pass useCache=FALSE")
+        check(not (par_db / "simplecache.rds").exists(),
+              "parallel LOLA instances wrote a cache file into the database")
+
+        # Mutation proof: reverting useCache=FALSE writes a cache into the DB.
+        mut = td / "mutated_LOLA.R"
+        shutil.copy(SCRIPTS / "empty_result.R", td / "empty_result.R")
+        src = (SCRIPTS / "region_enrichment_analysis_LOLA.R").read_text(encoding="utf-8")
+        check("useCache = FALSE" in src, "LOLA script lacks useCache=FALSE")
+        mut.write_text(src.replace(", useCache = FALSE", ""), encoding="utf-8")
+        mut_db = td / "LOLACore_mut"
+        mut_db.mkdir()
+        p_mut = run([rscript, str(mut), str(query), str(background), str(mut_db),
+                     str(td / "mut.csv"), "LOLACore", "hg38", "Bcell"], env=r_env(lib))
+        check(p_mut.returncode == 0 and (mut_db / "simplecache.rds").exists(),
+              "mutation: old LOLA cache behavior was not reproduced: %s%s" % (p_mut.stdout, p_mut.stderr))
+
         # empty query / empty background early exits truncate stale output
         empty = td / "empty.bed"
         empty.write_text("", encoding="utf-8")
@@ -178,6 +256,8 @@ def test_lola_script_branches():
                      "LOLACore", "hg38", "Bcell"], env=r_env(lib))
             check(p.returncode == 0 and res.exists() and res.stat().st_size == 0,
                   "LOLA %s early exit did not leave an empty output: %s%s" % (label, p.stdout, p.stderr))
+            check(marker(res).exists(),
+                  "LOLA %s early exit lacked legitimate-empty marker" % label)
 
         # missing oddsRatio column must fail closed
         res = td / "no_odds.csv"
@@ -224,10 +304,12 @@ def test_rcistarget_script_branches():
         text = res.read_text(encoding="utf-8") if res.exists() else ""
         check("motif_a (TF1)" in text, "RcisTarget description formatting wrong: %r" % text[:200])
         check("Bcell" in text, "RcisTarget output missing gene set name: %r" % text[:200])
+        check(not marker(res).exists(), "RcisTarget success left an empty-result marker")
 
         # empty query / empty background / zero overlap early exits -> empty output, exit 0
         empty = td / "empty.txt"
         empty.write_text("", encoding="utf-8")
+        write_marker(empty, "test marked empty GREAT gene list")
         no_overlap = td / "no_overlap.txt"
         no_overlap.write_text("GENE_NOT_IN_DB\n", encoding="utf-8")
         for label, g, bg in (("empty-genes", empty, background),
@@ -237,8 +319,18 @@ def test_rcistarget_script_branches():
             out.write_text("stale,row\n1,2\n", encoding="utf-8")
             p = run([rscript, script, str(g), str(bg), str(db), str(motif), str(out)] + tail,
                     env=r_env(lib))
-            check(p.returncode == 0 and out.exists() and out.stat().st_size == 0,
-                  "RcisTarget %s path did not leave an empty output: %s%s" % (label, p.stdout, p.stderr))
+            check(p.returncode == 0 and out.exists() and out.stat().st_size == 0
+                  and marker(out).exists(),
+                  "RcisTarget %s path did not leave a marked empty output: %s%s" % (label, p.stdout, p.stderr))
+
+        # Failure injection: bare zero-byte GREAT gene list without marker fails
+        bare = td / "bare.txt"
+        bare.write_text("", encoding="utf-8")
+        out_bare = td / "bare.csv"
+        p_bare = run([rscript, script, str(bare), str(background), str(db), str(motif),
+                      str(out_bare)] + tail, env=r_env(lib))
+        check(p_bare.returncode != 0 and not out_bare.exists() and not marker(out_bare).exists(),
+              "RcisTarget accepted bare zero-byte genes without marker: %s%s" % (p_bare.stdout, p_bare.stderr))
 
         # cisTarget exception fails closed without fabricating a result
         out = td / "fail.csv"
@@ -354,11 +446,13 @@ def test_enrichment_plot_script_branches():
         check(p.returncode == 0 and out.exists() and out.stat().st_size > 0,
               "enrichment_plot.R pycisTarget numeric branch failed: %s%s" % (p.stdout, p.stderr))
 
-        # empty file and header-only branches produce message plots
-        for label, content in (("empty", ""),
-                               ("header-only", "Term,Overlap,P_value,Adjusted_P_value,Odds_Ratio,Gene_set\n")):
+        # marked zero-byte and header-only branches produce message plots
+        for label, content, marked in (("empty", "", True),
+                                       ("header-only", "Term,Overlap,P_value,Adjusted_P_value,Odds_Ratio,Gene_set\n", False)):
             inp = td / (label + ".csv")
             inp.write_text(content, encoding="utf-8")
+            if marked:
+                write_marker(inp)
             out = td / ("MsgBcell_DB.png")
             if out.exists():
                 out.unlink()
@@ -366,6 +460,24 @@ def test_enrichment_plot_script_branches():
                      "scripts/utils.R", "25"] + TOOL_COLUMNS["ORA_GSEApy"], env=env)
             check(p.returncode == 0 and out.exists() and out.stat().st_size > 0,
                   "enrichment_plot.R %s branch failed: %s%s" % (label, p.stdout, p.stderr))
+
+        # Failure injection: bare zero-byte result (no marker) must fail closed
+        bare = td / "bare_empty.csv"
+        bare.write_text("", encoding="utf-8")
+        out_bare = td / "Bare_DB.png"
+        p_bare = run([rscript, script, str(bare), str(out_bare), "ORA_GSEApy", "DB", "Bare",
+                      "scripts/utils.R", "25"] + TOOL_COLUMNS["ORA_GSEApy"], env=env)
+        check(p_bare.returncode != 0 and not out_bare.exists(),
+              "enrichment_plot.R accepted bare zero-byte result without marker")
+
+        # Schema check: nonempty result missing required columns fails closed
+        bad_schema = td / "bad_schema.csv"
+        bad_schema.write_text("Term,Overlap\nTerm A,10/100\n", encoding="utf-8")
+        out_schema = td / "Schema_DB.png"
+        p_schema = run([rscript, script, str(bad_schema), str(out_schema), "ORA_GSEApy", "DB", "Schema",
+                        "scripts/utils.R", "25"] + TOOL_COLUMNS["ORA_GSEApy"], env=env)
+        check(p_schema.returncode != 0 and not out_schema.exists(),
+              "enrichment_plot.R accepted a CSV missing required columns")
 
         # malformed overlap fails closed instead of eval(parse()) coercion
         inp = td / "bad.csv"
@@ -378,6 +490,116 @@ def test_enrichment_plot_script_branches():
         check(not out.exists(), "enrichment_plot.R malformed overlap created a plot")
 
 
+
+
+GREAT_STUB_R = r'''
+read_gmt <- function(...) stop("stub read_gmt should not be called on empty input")
+great <- function(...) stop("stub great should not be called on empty input")
+getEnrichmentTable <- function(...) stop("stub getEnrichmentTable should not be called")
+getRegionGeneAssociations <- function(...) stop("stub getRegionGeneAssociations should not be called")
+'''
+
+
+def test_great_script_branches():
+    rscript, _ = r_toolchain()
+    if not rscript:
+        print("SKIP: R/Rscript unavailable; GREAT script branch tests skipped")
+        return
+    with tempfile.TemporaryDirectory() as td:
+        td = Path(td)
+        lib = td / "lib"
+        lib.mkdir()
+        install_stub_package(td, lib, "rGREAT",
+                             ["read_gmt", "great", "getEnrichmentTable",
+                              "getRegionGeneAssociations"], GREAT_STUB_R)
+        install_stub_package(td, lib, "GenomicRanges", [], "")
+        install_stub_package(td, lib, "rtracklayer", [], "")
+        install_stub_package(td, lib, "data.table", ["fwrite"], DATA_TABLE_STUB_R)
+        empty = td / "empty.bed"
+        empty.write_text("", encoding="utf-8")
+        nonempty = td / "query.bed"
+        nonempty.write_text("chr1\t0\t100\n", encoding="utf-8")
+        db = td / "db.gmt"
+        db.write_text("Path\tna\tGENE1\n", encoding="utf-8")
+
+        great_script = str(SCRIPTS / "region_enrichment_analysis_GREAT.R")
+        for label, q, bg in (("empty-query", empty, nonempty),
+                             ("empty-background", nonempty, empty)):
+            out = td / ("great_" + label + ".csv")
+            out.write_text("stale,row\n1,2\n", encoding="utf-8")
+            p = run([rscript, great_script, str(q), str(bg), str(db), str(out),
+                     "hg38", "1", "0", "basalPlusExt", "5000", "1000", "1000000",
+                     "1", "p_adjust_hyper", "0.01"], env=r_env(lib))
+            check(p.returncode == 0 and out.exists() and out.stat().st_size == 0
+                  and marker(out).exists(),
+                  "GREAT %s early exit did not write a marked empty output: %s%s" % (
+                      label, p.stdout, p.stderr))
+
+        assoc_script = str(SCRIPTS / "region_gene_association_GREAT.R")
+        genes = td / "genes.txt"
+        table = td / "assoc.csv"
+        plot = td / "assoc.pdf"
+        for out in (genes, table, plot):
+            out.write_text("stale\n", encoding="utf-8")
+        p = run([rscript, assoc_script, str(empty), str(db), str(genes), str(table),
+                 str(plot), "hg38", "1", "0", "basalPlusExt", "5000", "1000",
+                 "1000000"], env=r_env(lib))
+        check(p.returncode == 0 and all(out.exists() and out.stat().st_size == 0
+                                         and marker(out).exists()
+                                         for out in (genes, table, plot)),
+              "region_gene_association_GREAT empty input did not write marked empty outputs: %s%s" % (
+                  p.stdout, p.stderr))
+
+
+def test_overview_plot_branches():
+    rscript, _ = r_toolchain()
+    if not rscript:
+        print("SKIP: R/Rscript unavailable; overview_plot.R branch tests skipped")
+        return
+    probe = run([rscript, "-e",
+                 "cat(all(c('ggplot2','data.table','reshape2','pheatmap') %in% "
+                 "rownames(installed.packages())))"])
+    if probe.stdout.strip() != "TRUE":
+        print("SKIP: R overview_plot dependencies unavailable; overview_plot tests skipped")
+        return
+    with tempfile.TemporaryDirectory() as td:
+        td = Path(td)
+        lib = td / "lib"
+        lib.mkdir()
+        install_stub_package(td, lib, "svglite", [], "")
+        env = os.environ.copy()
+        prev = env.get("R_LIBS", "")
+        env["R_LIBS"] = str(lib) + (os.pathsep + prev if prev else "")
+        script = str(SCRIPTS / "overview_plot.R")
+        base_args = ["ORA_GSEApy", "DB", "ATAC", "scripts/utils.R",
+                     "Term", "Adjusted_P_value", "Odds_Ratio", "5", "4", "5", "0.05", "1"]
+
+        # Marked legitimate empty aggregated input -> message plots, exit 0
+        inp = td / "empty.csv"
+        inp.write_text("", encoding="utf-8")
+        write_marker(inp, "test marked empty aggregate")
+        top = td / "top.png"
+        spec = td / "spec.png"
+        p = run([rscript, script, str(inp), str(top), str(spec)] + base_args, env=env)
+        check(p.returncode == 0 and top.exists() and top.stat().st_size > 0
+              and spec.exists() and spec.stat().st_size > 0,
+              "overview_plot.R marked-empty branch failed: %s%s" % (p.stdout, p.stderr))
+
+        # Bare zero-byte aggregate (no marker) must fail closed
+        bare = td / "bare.csv"
+        bare.write_text("", encoding="utf-8")
+        p_bare = run([rscript, script, str(bare), str(td / "bt.png"), str(td / "bs.png")] + base_args, env=env)
+        check(p_bare.returncode != 0 and not (td / "bt.png").exists(),
+              "overview_plot.R accepted bare zero-byte aggregated result without marker")
+
+        # Nonempty but missing required schema columns must fail closed
+        schema = td / "schema.csv"
+        schema.write_text("name,Term\nA,T1\n", encoding="utf-8")
+        p_schema = run([rscript, script, str(schema), str(td / "st.png"), str(td / "ss.png")] + base_args, env=env)
+        check(p_schema.returncode != 0 and not (td / "st.png").exists(),
+              "overview_plot.R accepted aggregate CSV missing required columns")
+
+
 TOOL_COLUMNS = {
     "ORA_GSEApy": ["P_value", "Adjusted_P_value", "Odds_Ratio", "Overlap", "Term"],
     "preranked_GSEApy": ["NOM_p_val", "FDR_q_val", "NES", "Tag", "Term"],
@@ -388,8 +610,10 @@ TOOL_COLUMNS = {
 def main():
     for t in (test_lola_script_branches,
               test_rcistarget_script_branches,
+              test_great_script_branches,
               test_process_results_pycisTarget_branches,
-              test_enrichment_plot_script_branches):
+              test_enrichment_plot_script_branches,
+              test_overview_plot_branches):
         t()
     if ERRORS:
         print("branch checks FAILED (%d issue(s))" % len(ERRORS))

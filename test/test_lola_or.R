@@ -7,6 +7,7 @@ src <- paste(readLines(file.path(root, "scripts", "region_enrichment_analysis_LO
 stopifnot(grepl("runLOLA\\(", src))
 stopifnot(!grepl("res\\$oddsRatio\\s*<-", src))
 stopifnot(!grepl("res\\$b\\s*/\\s*res\\$c", src))
+stopifnot(grepl("useCache\\s*=\\s*FALSE", src))
 
 # LOLA builds matrix(c(support, b, c, d), 2, 2) and runs a one-sided
 # fisher.test; the synthetic contingency below has Fisher conditional-MLE

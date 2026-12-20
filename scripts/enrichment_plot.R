@@ -14,7 +14,9 @@ library("data.table")
 # source utility functions
 # source("workflow/scripts/utils.R")
 # snakemake@source("./utils.R") # does not work when loaded as module (https://github.com/snakemake/snakemake/issues/2205)
-source(commandArgs(trailingOnly = TRUE)[6])
+utils_path <- commandArgs(trailingOnly = TRUE)[6]
+source(utils_path)
+source(file.path(dirname(utils_path), "empty_result.R"))
 
 # draw enrichment plot
 do_enrichment_plot <- function(plot_data, title, x, y, size, colorBy, font.size, path, filename, top_n){
@@ -61,8 +63,18 @@ term_col <- commandArgs(trailingOnly = TRUE)[12]
 # load enrichment result
 if (file.size(enrichment_result_path) != 0L){
     enrichment_result <- data.frame(fread(file.path(enrichment_result_path), header=TRUE))
+    required_cols <- c(pval_col, adjp_col, effect_col, overlap_col, term_col)
+    missing_cols <- setdiff(required_cols, names(enrichment_result))
+    if (length(missing_cols) > 0L){
+        stop(sprintf("enrichment result '%s' lacks required column(s): %s (possible truncated/invalid write)",
+                     enrichment_result_path, paste(missing_cols, collapse=", ")))
+    }
 }else{
-    make_message_plot(enrichment_plot_path, "No results found\nenrichment result file is empty", plot_context)
+    if (!has_legitimate_empty_marker(enrichment_result_path)){
+        stop(sprintf("enrichment result '%s' is zero bytes without a legitimate-empty marker (%s); possible truncated/failed write",
+                     enrichment_result_path, empty_marker_path(enrichment_result_path)))
+    }
+    make_message_plot(enrichment_plot_path, "No results found\nenrichment result file is empty (legitimate zero-result)", plot_context)
     quit(save = "no", status = 0)
 }
 

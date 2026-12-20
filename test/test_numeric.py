@@ -21,6 +21,24 @@ SCRIPTS = ROOT / "scripts"
 ERRORS = []
 
 
+def _load_result_io():
+    spec = importlib.util.spec_from_file_location("result_io", str(SCRIPTS / "result_io.py"))
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+RIO = _load_result_io()
+
+
+def marker(path):
+    return Path(str(path) + ".empty")
+
+
+def legit_empty(path):
+    RIO.write_empty_output(str(path), "test legitimate empty")
+
+
 def err(msg):
     ERRORS.append(msg)
     print("FAIL: %s" % msg)
@@ -88,6 +106,7 @@ def test_lola_odds_ratio():
           "Fisher OR fixture must differ clearly from the b/c overwrite")
     src = (SCRIPTS / "region_enrichment_analysis_LOLA.R").read_text(encoding="utf-8")
     check("runLOLA(" in src, "LOLA script missing runLOLA(")
+    check("useCache = FALSE" in src, "LOLA script must pass useCache = FALSE")
     check(not re.search(r"res\$oddsRatio\s*<-", src),
           "LOLA script still reassigns res$oddsRatio")
     check(not re.search(r"res\$b\s*/\s*res\$c", src),
@@ -194,19 +213,38 @@ def run_script(args, stub_dir=None, mode="nonempty"):
 
 
 def test_result_io_two_run():
-    spec = importlib.util.spec_from_file_location("result_io", str(SCRIPTS / "result_io.py"))
-    rio = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(rio)
     with tempfile.TemporaryDirectory() as td:
         out = Path(td) / "out.csv"
         out.write_text("stale,row\n1,2\n", encoding="utf-8")
-        rio.write_empty_output(str(out))
+        RIO.write_empty_output(str(out), "unit-test")
         check(out.stat().st_size == 0, "write_empty_output did not clear stale rows")
-        rio.atomic_write_text(str(out), lambda p: Path(p).write_text("a,b\n1,2\n", encoding="utf-8"))
+        check(RIO.has_empty_marker(str(out)) and marker(out).exists(),
+              "write_empty_output did not write the legitimacy marker")
+        RIO.atomic_write_text(str(out), lambda p: Path(p).write_text("a,b\n1,2\n", encoding="utf-8"))
         check("1,2" in out.read_text(encoding="utf-8"), "atomic_write_text lost content")
-        rio.write_empty_output(str(out))
+        check(not RIO.has_empty_marker(str(out)),
+              "atomic_write_text left a stale empty-result marker")
+        RIO.write_empty_output(str(out), "unit-test-2")
         check(out.stat().st_size == 0, "second empty write did not truncate")
+        check(RIO.has_empty_marker(str(out)), "second empty write lost the marker")
 
+        bare = Path(td) / "bare.csv"
+        bare.write_text("", encoding="utf-8")
+        failed = False
+        try:
+            RIO.validate_result_input(str(bare), "bare input")
+        except ValueError:
+            failed = True
+        check(failed, "bare zero-byte input without marker was accepted")
+        check(RIO.validate_result_input(str(out), "marked input") is False,
+              "marked empty input was not recognized as legitimate empty")
+        data = Path(td) / "data.csv"
+        data.write_text("a,b\n1,2\n", encoding="utf-8")
+        check(RIO.validate_result_input(str(data), "data input") is True,
+              "nonempty data input validation failed")
+        RIO.clear_output(str(out))
+        check(not out.exists() and not marker(out).exists(),
+              "clear_output did not remove output/marker")
 
 def test_ora_two_run():
     with tempfile.TemporaryDirectory() as td:
@@ -229,24 +267,28 @@ def test_ora_two_run():
               "ORA column renaming/annotation missing")
         p2 = run_script(args, stub, "empty")
         check(p2.returncode == 0, "ORA empty run failed: %s%s" % (p2.stdout, p2.stderr))
-        check(out.exists() and out.stat().st_size == 0,
-              "ORA nonempty->empty rerun left stale rows")
+        check(out.exists() and out.stat().st_size == 0 and RIO.has_empty_marker(str(out)),
+              "ORA nonempty->empty rerun left stale rows or lacked empty marker")
         out.write_text("stale,row\n1,2\n", encoding="utf-8")
         q.write_text("", encoding="utf-8")
+        p3_bare = run_script(args, stub, "nonempty")
+        check(p3_bare.returncode != 0 and not out.exists(),
+              "ORA bare zero-byte query was not rejected as truncated input")
+        legit_empty(q)
         p3 = run_script(args, stub, "nonempty")
-        check(p3.returncode == 0 and out.stat().st_size == 0,
-              "ORA empty-query early exit left stale rows")
+        check(p3.returncode == 0 and out.stat().st_size == 0 and RIO.has_empty_marker(str(out)),
+              "ORA legitimately-empty query early exit left stale rows/marker missing")
         out.write_text("stale,row\n1,2\n", encoding="utf-8")
         q.unlink()
         p4 = run_script(args, stub, "nonempty")
-        check(p4.returncode == 0 and out.stat().st_size == 0,
-              "ORA missing-query early exit left stale rows")
+        check(p4.returncode == 0 and out.stat().st_size == 0 and RIO.has_empty_marker(str(out)),
+              "ORA missing-query early exit left stale rows/marker missing")
         if importlib.util.find_spec("pandas") is not None:
             q.write_text("GENE1\nGENE2\n", encoding="utf-8")
             out.write_text("stale,row\n1,2\n", encoding="utf-8")
             p5 = run_script(args, stub, "raise")
-            check(p5.returncode == 0 and out.stat().st_size == 0,
-                  "ORA ValueError empty-result branch left stale rows: %s%s" % (p5.stdout, p5.stderr))
+            check(p5.returncode == 0 and out.stat().st_size == 0 and RIO.has_empty_marker(str(out)),
+                  "ORA ValueError empty-result branch left stale rows/marker missing: %s%s" % (p5.stdout, p5.stderr))
         else:
             print("SKIP: pandas unavailable; ORA ValueError empty-result branch skipped")
 
@@ -273,8 +315,12 @@ def test_preranked_two_run():
               "preranked column renaming missing")
         p2 = run_script(args, stub, "empty")
         check(p2.returncode == 0, "preranked empty run failed: %s%s" % (p2.stdout, p2.stderr))
-        check(out.exists() and out.stat().st_size == 0,
-              "preranked nonempty->empty rerun left stale rows")
+        check(out.exists() and out.stat().st_size == 0 and RIO.has_empty_marker(str(out)),
+              "preranked nonempty->empty rerun left stale rows or lacked empty marker")
+        p3 = run_script(args, stub, "nonempty")
+        check(p3.returncode == 0 and "Pathway A" in out.read_text(encoding="utf-8")
+              and not RIO.has_empty_marker(str(out)),
+              "preranked empty->nonempty rerun did not clear empty marker")
 
 
 def test_aggregate_two_run():
@@ -286,16 +332,25 @@ def test_aggregate_two_run():
         script = str(SCRIPTS / "aggregate.py")
         args = [script, str(a), str(b), "--out", str(out),
                 "--group", "ATAC", "--tool", "GREAT", "--db", "DB"]
-        a.write_text("", encoding="utf-8")
-        b.write_text("", encoding="utf-8")
+        legit_empty(a)
+        legit_empty(b)
         out.parent.mkdir(parents=True, exist_ok=True)
         out.write_text("stale,row\n1,2\n", encoding="utf-8")
         p0 = run_script(args)
         check(p0.returncode == 0, "aggregate empty-input run failed: %s%s" % (p0.stdout, p0.stderr))
-        check(out.exists() and out.stat().st_size == 0,
-              "aggregate empty-input run left stale rows")
+        check(out.exists() and out.stat().st_size == 0 and RIO.has_empty_marker(str(out)),
+              "aggregate empty-input run left stale rows or lacked empty marker")
+        # failure injection: bare zero-byte input must fail closed, not append
+        a.write_text("", encoding="utf-8")
+        marker(a).unlink()
+        out.write_text("stale,row\n1,2\n", encoding="utf-8")
+        p_bare = run_script(args)
+        check(p_bare.returncode != 0 and not out.exists(),
+              "aggregate accepted bare zero-byte input as legitimate empty")
 
         # pycisTarget side outputs are also cleared on zero results
+        legit_empty(a)
+        legit_empty(b)
         out2 = td / "agg2" / "ATAC_DB_all.csv"
         out2.parent.mkdir(parents=True, exist_ok=True)
         side = [td / "agg2" / "ATAC_DB_all.motif_hits.csv",
@@ -306,8 +361,9 @@ def test_aggregate_two_run():
         p_side = run_script([script, str(a), "--out", str(out2),
                              "--group", "ATAC", "--tool", "pycisTarget", "--db", "DB"])
         check(p_side.returncode == 0, "aggregate pycisTarget run failed: %s%s" % (p_side.stdout, p_side.stderr))
-        check(all(p.exists() and p.stat().st_size == 0 for p in [out2] + side),
-              "aggregate pycisTarget zero-result left stale side outputs")
+        check(all(p.exists() and p.stat().st_size == 0 and RIO.has_empty_marker(str(p))
+                  for p in [out2] + side),
+              "aggregate pycisTarget zero-result left stale side outputs/markers")
 
         if importlib.util.find_spec("pandas") is None:
             print("SKIP: pandas unavailable; aggregate nonempty->empty test skipped")
@@ -318,12 +374,20 @@ def test_aggregate_two_run():
         check(p1.returncode == 0, "aggregate nonempty run failed: %s%s" % (p1.stdout, p1.stderr))
         text1 = out.read_text(encoding="utf-8") if out.exists() else ""
         check("T1" in text1 and "T2" in text1, "aggregate nonempty output missing rows")
-        a.write_text("", encoding="utf-8")
-        b.write_text("", encoding="utf-8")
+        check(not RIO.has_empty_marker(str(out)),
+              "aggregate nonempty output retained stale empty marker")
+        legit_empty(a)
+        legit_empty(b)
         p2 = run_script(args)
         check(p2.returncode == 0, "aggregate second run failed: %s%s" % (p2.stdout, p2.stderr))
-        check(out.exists() and out.stat().st_size == 0,
-              "aggregate nonempty->empty rerun left stale rows")
+        check(out.exists() and out.stat().st_size == 0 and RIO.has_empty_marker(str(out)),
+              "aggregate nonempty->empty rerun left stale rows or lacked marker")
+        # header-only nonempty input is a truncated/invalid result, not empty
+        a.write_text(",Term,P_value\n", encoding="utf-8")
+        marker(a).unlink()
+        p_hdr = run_script(args)
+        check(p_hdr.returncode != 0 and not out.exists(),
+              "aggregate accepted a header-only input as a valid result")
 
         # pycisTarget nonempty branch aggregates motif_hits/cistromes too
         pc = td / "pc"
@@ -387,6 +451,35 @@ def load_check_static():
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
     return mod
+
+
+
+def test_export_effective_config_fallback():
+    script = str(SCRIPTS / "export_effective_config.py")
+    with tempfile.TemporaryDirectory() as td:
+        td = Path(td)
+        out = td / "fallback.yaml"
+        missing = td / "no_such_checkpoint.json"
+        p = run([sys.executable, script, "--checkpoint", str(missing),
+                 "--template", str(ROOT / "config" / "config.yaml"),
+                 "--output", str(out)])
+        check(p.returncode == 0, "export_effective_config fallback failed: %s%s" % (p.stdout, p.stderr))
+        text = out.read_text(encoding="utf-8") if out.exists() else ""
+        check("CHECKED-IN TEMPLATE FALLBACK" in text,
+              "fallback export is not explicitly labelled as checked-in template")
+        check('project_name: "Corces_CellTypes"' in text,
+              "fallback export missing default template value")
+        check(not marker(out).exists(), "config_export wrote an empty marker on success")
+        # Malformed checkpoint also falls back with an explicit label.
+        bad = td / "bad_checkpoint.json"
+        bad.write_text("not-json", encoding="utf-8")
+        out2 = td / "fallback2.yaml"
+        p2 = run([sys.executable, script, "--checkpoint", str(bad),
+                  "--template", str(ROOT / "config" / "config.yaml"),
+                  "--output", str(out2)])
+        text2 = out2.read_text(encoding="utf-8") if out2.exists() else ""
+        check(p2.returncode == 0 and "CHECKED-IN TEMPLATE FALLBACK" in text2,
+              "malformed checkpoint did not produce a labelled template fallback")
 
 
 def test_pycistarget_annotations_cli():
@@ -464,6 +557,7 @@ def main():
         test_preranked_two_run,
         test_aggregate_two_run,
         test_prepare_databases_fail_closed,
+        test_export_effective_config_fallback,
         test_pycistarget_annotations_cli,
         test_r_regressions,
     ]

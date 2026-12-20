@@ -12,20 +12,33 @@ description = "Reproducibility exports fragment"
 
 [[rules]]
 name = "config_export"
-description = "Copy the effective workflow configuration for reproducibility"
+description = "Export the runtime-effective workflow configuration for reproducibility"
 input = ["config/config.yaml"]
 output = ["{config.result_path}/configs/{config.project_name}_config.yaml"]
-shell = "cp {input[0]} {output[0]}"
+shell = """
+mkdir -p "$(dirname "{output[0]}")"
+python scripts/export_effective_config.py \
+  --checkpoint .oxo-flow/checkpoint.json \
+  --template config/config.yaml \
+  --output "{output[0]}"
+"""
 log = "logs/rules/config_export.log"
 tags = ["export", "reproducibility"]
-report = "Configuration and annotation files for documentation."
+report = "Configuration and annotation files for documentation; exported config reflects the runtime-effective engine values."
+
+[rules.environment]
+conda = "envs/gene_enrichment_analysis.yaml"
 
 [[rules]]
 name = "annot_export"
-description = "Copy the used annotation file for reproducibility"
-input = ["config/annotation.csv"]
+description = "Copy the configured annotation table (documentation only; does not drive the static DAG)"
+input = ["{config.annotation}"]
 output = ["{config.result_path}/configs/{config.project_name}_annot.csv"]
-shell = "cp {input[0]} {output[0]}"
+shell = """
+mkdir -p "$(dirname "{output[0]}")"
+cp "{config.annotation}" "{output[0]}"
+test -s "{output[0]}"
+"""
 log = "logs/rules/annot_export.log"
 tags = ["export", "reproducibility"]
-report = "Configuration and annotation files for documentation."
+report = "Configuration and documentation-only annotation export (annotation.csv is checked-in documentation and does not drive the static rule graph)."

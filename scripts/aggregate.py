@@ -4,7 +4,8 @@
 import os
 import sys
 
-from result_io import atomic_write_csv, write_empty_output
+from result_io import (atomic_write_csv, clear_output, validate_result_input,
+                       write_empty_output)
 
 # Port of upstream workflow/scripts/aggregate.py.
 # snakemake.input['enrichment_results'] (a list), snakemake.output['results_all']
@@ -38,16 +39,26 @@ dir_results = os.path.dirname(results_all_path)
 if dir_results and not os.path.exists(dir_results):
     os.makedirs(dir_results, exist_ok=True)
 
-# Replace any stale output from a previous run before doing work; every exit
-# path below leaves an empty or freshly written file.
-write_empty_output(results_all_path)
+# Remove any stale output/marker from a previous run before doing work.
+clear_output(results_all_path)
 if tool == "pycisTarget":
-    write_empty_output(results_all_path.replace(".csv", ".motif_hits.csv"))
-    write_empty_output(results_all_path.replace(".csv", ".cistromes.csv"))
+    clear_output(results_all_path.replace(".csv", ".motif_hits.csv"))
+    clear_output(results_all_path.replace(".csv", ".cistromes.csv"))
 
-# load results
-nonempty_paths = [p for p in result_paths if os.stat(p).st_size != 0]
+# Load results.  A zero-byte input is legitimate only when the producer wrote
+# its explicit .empty marker; a bare zero-byte file is a truncated/failed
+# write and must fail closed.
+nonempty_paths = []
+for result_path in result_paths:
+    if validate_result_input(result_path, "enrichment result"):
+        nonempty_paths.append(result_path)
 if not nonempty_paths:
+    write_empty_output(results_all_path, "all enrichment inputs are legitimately empty")
+    if tool == "pycisTarget":
+        write_empty_output(results_all_path.replace(".csv", ".motif_hits.csv"),
+                           "all enrichment inputs are legitimately empty")
+        write_empty_output(results_all_path.replace(".csv", ".cistromes.csv"),
+                           "all enrichment inputs are legitimately empty")
     sys.exit(0)
 
 import pandas as pd
@@ -55,6 +66,9 @@ results_list = list()
 for result_path in nonempty_paths:
     tmp_name = os.path.basename(result_path).replace("_{}.csv".format(db),"")
     tmp_res = pd.read_csv(result_path, index_col=0)
+    if tmp_res.shape[0] == 0:
+        raise ValueError("enrichment result '%s' has a header but no rows; "
+                         "possible truncated write" % result_path)
     tmp_res['name'] = tmp_name
     results_list.append(tmp_res)
 
@@ -72,25 +86,37 @@ if tool == "pycisTarget":
     cistrome_list = []
 
     for result_path in result_paths:
-        if os.stat(result_path).st_size != 0:
+        if validate_result_input(result_path, "enrichment result"):
             tmp_name = os.path.basename(result_path).replace("_{}.csv".format(db),"")
 
             hits_path = result_path.replace(".csv", ".motif_hits.csv")
             cistrome_path = result_path.replace(".csv", ".cistromes.csv")
 
-            # add hits to results
-            tmp_res = pd.read_csv(hits_path)
-            tmp_res['name'] = tmp_name
-            hits_list.append(tmp_res)
+            # add hits to results when non-empty; validate marker semantics
+            if validate_result_input(hits_path, "pycisTarget motif-hits result"):
+                tmp_res = pd.read_csv(hits_path)
+                if tmp_res.shape[0] == 0:
+                    raise ValueError("pycisTarget motif-hits '%s' has no rows; "
+                                     "possible truncated write" % hits_path)
+                tmp_res['name'] = tmp_name
+                hits_list.append(tmp_res)
 
-            # add cistrome to results
-            tmp_res = pd.read_csv(cistrome_path)
-            tmp_res['name'] = tmp_name
-            cistrome_list.append(tmp_res)
+            if validate_result_input(cistrome_path, "pycisTarget cistromes result"):
+                tmp_res = pd.read_csv(cistrome_path)
+                if tmp_res.shape[0] == 0:
+                    raise ValueError("pycisTarget cistromes '%s' has no rows; "
+                                     "possible truncated write" % cistrome_path)
+                tmp_res['name'] = tmp_name
+                cistrome_list.append(tmp_res)
 
     # concatenate all results into one results dataframe
-    hits_df = pd.concat(hits_list, axis=0)
-    atomic_write_csv(results_all_path.replace(".csv", ".motif_hits.csv"), hits_df)
-
-    cistrome_df = pd.concat(cistrome_list, axis=0)
-    atomic_write_csv(results_all_path.replace(".csv", ".cistromes.csv"), cistrome_df)
+    side_out = results_all_path.replace(".csv", ".motif_hits.csv")
+    cis_out = results_all_path.replace(".csv", ".cistromes.csv")
+    if hits_list:
+        atomic_write_csv(side_out, pd.concat(hits_list, axis=0))
+    else:
+        write_empty_output(side_out, "no non-empty pycisTarget motif-hits inputs")
+    if cistrome_list:
+        atomic_write_csv(cis_out, pd.concat(cistrome_list, axis=0))
+    else:
+        write_empty_output(cis_out, "no non-empty pycisTarget cistromes inputs")

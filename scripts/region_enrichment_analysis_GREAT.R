@@ -4,6 +4,12 @@ library("rGREAT")
 library("data.table")
 library("rtracklayer")
 
+# Load the empty-result marker helpers relative to this script.
+args_all <- commandArgs(trailingOnly = FALSE)
+file_arg <- grep("^--file=", args_all, value = TRUE)
+script_dir <- if (length(file_arg)) dirname(normalizePath(sub("^--file=", "", file_arg[1]))) else "scripts"
+source(file.path(script_dir, "empty_result.R"))
+
 # functions
 annot_terms_with_features <- function(res, df) {
   regions <- vector("character", nrow(df))
@@ -79,9 +85,12 @@ if (genome=="hg19" | genome=="hg38"){
     orgdb <- "org.Mm.eg.db"
 }
 
+# Remove any stale output/marker from an earlier run.
+clear_output_and_marker(result_path)
+
 # stop early for empty query or background input
 if (file.size(regions_file) == 0L || file.size(background_file) == 0L){
-    file.create(result_path)
+    write_empty_result(result_path, "empty query or background region input")
     quit(save = "no", status = 0)
 }
 
@@ -117,3 +126,4 @@ tb$description <- paste(tb$description, tb$id)
 # annotate (near) significant enrichments with features
 tb <- annot_terms_with_features(res, tb)
 fwrite(as.data.frame(tb), file=file.path(result_path), row.names=FALSE)
+unlink(empty_marker_path(result_path))

@@ -9,7 +9,7 @@ import numpy as np
 import gseapy as gp
 import sys
 
-from result_io import atomic_write_csv, write_empty_output
+from result_io import atomic_write_csv, clear_output, write_empty_output
 
 # Port of upstream workflow/scripts/gene_preranked_GSEApy.py.
 # snakemake.input['query_genes'|'database'], snakemake.output['result_file']
@@ -33,9 +33,9 @@ dir_results = os.path.dirname(result_path)
 if dir_results and not os.path.exists(dir_results):
     os.makedirs(dir_results, exist_ok=True)
 
-# Clear any stale result from an earlier run; the zero-result exit leaves an
-# empty file and the success path atomically replaces it.
-write_empty_output(result_path)
+# Clear any stale result/marker from an earlier run; the zero-result exit
+# writes an explicit empty-result marker and success atomically replaces it.
+clear_output(result_path)
 
 # load gene-score file
 genes = pd.read_csv(query_genes_path, index_col=0)
@@ -74,8 +74,9 @@ res = gp.prerank(rnk=genes,
                  verbose=True,
                 ).res2d
 
-# move on if result is empty (output was already cleared above)
-if res.shape[0]==0:
+# move on if result is empty, recording an explicit legitimate-empty marker
+if res.shape[0] == 0:
+    write_empty_output(result_path, "GSEApy prerank returned no enriched terms")
     sys.exit(0)
 
 # annotate used gene set

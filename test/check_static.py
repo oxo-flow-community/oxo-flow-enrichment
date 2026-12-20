@@ -308,8 +308,10 @@ def check_fail_closed():
               "RcisTarget cisTarget error handler must not fabricate an empty result")
         check("status = 0" not in tail,
               "RcisTarget cisTarget error handler still exits 0")
-    check(rci.count("file.create(result_path)") == 2,
+    check(rci.count("write_empty_result(result_path") == 2,
           "RcisTarget should keep exactly the two explicit empty-input early exits")
+    check("file.create(result_path)" not in rci,
+          "RcisTarget still creates bare zero-byte outputs without markers")
 
 
 def parse_env_spec(path):
@@ -350,6 +352,8 @@ def parse_env_spec(path):
 def check_audit_regressions(main_cfg):
     lola = text("scripts/region_enrichment_analysis_LOLA.R")
     check("runLOLA(" in lola, "LOLA script no longer calls runLOLA()")
+    check(re.search(r"loadRegionDB\([^\n]*useCache\s*=\s*FALSE", lola) is not None,
+          "LOLA script must call loadRegionDB(..., useCache = FALSE) to avoid cache races")
     check(not re.search(r"res\$oddsRatio\s*<-", lola),
           "LOLA script overwrites runLOLA()'s oddsRatio column")
     check(not re.search(r"res\$b\s*/\s*res\$c", lola),
@@ -361,9 +365,16 @@ def check_audit_regressions(main_cfg):
         src = text(rel)
         check(re.search(r"mode\s*=\s*['\"]a['\"]", src) is None,
               "append-mode empty result output still present in %s" % rel)
-        check("write_empty_output" in src, "%s should clear stale outputs on zero results" % rel)
+        check("write_empty_output" in src, "%s should mark legitimate empty results" % rel)
+        check("clear_output" in src, "%s should clear stale outputs/markers on rerun" % rel)
         check("atomic_write_csv" in src, "%s should write results atomically" % rel)
     check((ROOT / "scripts" / "result_io.py").is_file(), "scripts/result_io.py missing")
+    check((ROOT / "scripts" / "empty_result.R").is_file(), "scripts/empty_result.R missing")
+    for rel in ("scripts/aggregate.py", "scripts/gene_ORA_GSEApy.py",
+                "scripts/enrichment_plot.R", "scripts/overview_plot.R",
+                "scripts/gene_enrichment_analysis_RcisTarget.R"):
+        check("legitimate" in text(rel).lower() or "empty" in text(rel).lower(),
+              "%s lacks legitimate-empty marker/schema validation" % rel)
 
     utils = text("scripts/utils.R")
     plot = text("scripts/enrichment_plot.R")

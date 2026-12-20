@@ -7,7 +7,8 @@
 # <motifAnnot_highConfCat(comma-joined)> <motifAnnot_lowConfCat(comma-joined)>
 # <nesThreshold> <aucMaxRank_factor> <geneErnMethod> <geneErnMaxRank> <cores>
 # Empty-input/zero-overlap early exits keep upstream's intentional
-# empty-result handling (create the output file and exit 0). Tool exceptions
+# empty-result handling (write a zero-byte output plus explicit .empty marker
+# and exit 0). Tool exceptions
 # are fail-closed instead: upstream's tryCatch error handler created an empty
 # result and exited 0; the port logs the diagnostics and exits 1 without
 # writing a result file (see README Deviations from upstream).
@@ -15,6 +16,12 @@
 # load libraries
 library("RcisTarget")
 library("data.table")
+
+# Load the empty-result marker helpers relative to this script.
+args_all <- commandArgs(trailingOnly = FALSE)
+file_arg <- grep("^--file=", args_all, value = TRUE)
+script_dir <- if (length(file_arg)) dirname(normalizePath(sub("^--file=", "", file_arg[1]))) else "scripts"
+source(file.path(script_dir, "empty_result.R"))
 
 process_genes <- function(input) {
   # Split the input string into individual gene names
@@ -53,6 +60,14 @@ geneErnMethod <- commandArgs(trailingOnly = TRUE)[11]
 geneErnMaxRank <- as.numeric(commandArgs(trailingOnly = TRUE)[12])
 cores_n <- as.numeric(commandArgs(trailingOnly = TRUE)[13])
 
+# Remove any stale output/marker from an earlier run.
+clear_output_and_marker(result_path)
+
+# Validate GREAT-derived gene inputs: zero-byte is allowed only with a
+# legitimate-empty marker (otherwise a truncated upstream write must fail).
+validate_input_result(genes_file, "genes file")
+validate_input_result(background_file, "background genes file")
+
 # load query and background gene sets
 geneSets <- list()
 geneSets[[gene_set_name]] <- readLines(genes_file)
@@ -70,7 +85,7 @@ gene_set_genes <- drop_blank(geneSets[[gene_set_name]])
 background_genes <- drop_blank(background)
 if (length(gene_set_genes) == 0 || length(background_genes) == 0) {
   print("Empty gene set or background file; skipping RcisTarget analysis.")
-  file.create(result_path)
+  write_empty_result(result_path, "empty gene set or background file")
   quit(save = "no", status = 0)
 }
 geneSets[[gene_set_name]] <- gene_set_genes
@@ -87,7 +102,7 @@ geneSets[[gene_set_name]] <- intersect(colnames(ranking_df), geneSets[[gene_set_
 # quit early if there is no overlap
 if (length(geneSets[[gene_set_name]]) == 0) {
   print("No overlap between ranking database and query genes.")
-  file.create(result_path)
+  write_empty_result(result_path, "no overlap between ranking database and query genes")
   quit(save = "no", status = 0)
 }
 
@@ -120,6 +135,7 @@ tryCatch({
 
   # save result table
   fwrite(as.data.frame(motifEnrichmentTable_wGenes), file = file.path(result_path), row.names = FALSE) # quote=FALSE
+  unlink(empty_marker_path(result_path))
 }, error = function(e) {
   message("ERROR: An error occurred during the cisTarget analysis.")
   overlap_percentage <- round(length(intersect(geneSets[[gene_set_name]], background)) / length(background) * 100, 2)

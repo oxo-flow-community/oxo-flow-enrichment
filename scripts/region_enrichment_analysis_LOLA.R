@@ -3,6 +3,12 @@ library("LOLA")
 library("GenomicRanges")
 library("data.table")
 
+# Load the empty-result marker helpers relative to this script.
+args_all <- commandArgs(trailingOnly = FALSE)
+file_arg <- grep("^--file=", args_all, value = TRUE)
+script_dir <- if (length(file_arg)) dirname(normalizePath(sub("^--file=", "", file_arg[1]))) else "scripts"
+source(file.path(script_dir, "empty_result.R"))
+
 # Port of upstream workflow/scripts/region_enrichment_analysis_LOLA.R.
 # snakemake@input[["regions"|"background"|"database"]],
 # snakemake@output[["result"]], snakemake@wildcards[["database"|"region_set"]]
@@ -22,9 +28,12 @@ database_name <- commandArgs(trailingOnly = TRUE)[5]
 genome <- commandArgs(trailingOnly = TRUE)[6] #"hg38" "mm10"
 region_set <- commandArgs(trailingOnly = TRUE)[7]
 
+# Remove any stale output/marker from an earlier run.
+clear_output_and_marker(result_path)
+
 # stop early for empty query or background input
 if (file.size(query_regions) == 0L || file.size(background_regions) == 0L) {
-    file.create(result_path)
+    write_empty_result(result_path, "empty query or background region input")
     quit(save = "no", status = 0)
 }
 
@@ -37,8 +46,12 @@ regionSet_query <- readBed(query_regions)
 regionSet_background <- readBed(background_regions)
 
 # requires resources downloaded from: https://databio.org/regiondb
-# requires simpleCache package installed
-database <- loadRegionDB(file.path(database_path))
+# Do NOT use LOLA's simpleCache cache: with the default useCache=TRUE each
+# collection writes cache files inside the reference database directory, which
+# (a) races when multiple region-set instances load the same read-only/staged
+# database concurrently and (b) fails on read-only reference trees. Loading
+# with useCache=FALSE reads the database directly and stays concurrency-safe.
+database <- loadRegionDB(file.path(database_path), useCache = FALSE)
 
 ###### LOLA
 
@@ -72,3 +85,4 @@ res$qValue <- p.adjust(res$pValue, method = "BH")
 
 # save results
 fwrite(as.data.frame(res), file=file.path(result_path), row.names=FALSE)
+unlink(empty_marker_path(result_path))
