@@ -95,9 +95,9 @@ before substituting your own groups or databases.
   `pycistarget_annotations_to_use` is a space-separated list of annotation
   columns passed after one `--annotations_to_use` flag (pycisTarget's
   argparse `nargs="*"` contract), and `pycistarget_term_col` must match its
-  first entry. This optional branch is disabled by default and is not covered
-  by the default live-verified path; offline tests cover its argument
-  expansion and fail-closed behavior.
+  first entry. The optional pycisTarget branch is disabled by default and is
+  not covered by the default live-verified path; offline tests cover its
+  argument expansion and fail-closed behavior.
 - **RcisTarget (user-provided)**: the gene-motif rankings feather
   (`rcistarget_db_hg38_500bp_up_100bp_down_v10clust`) and the motif-to-TF
   annotation table (`rcistarget_motif_annot`), exactly as upstream. Leave
@@ -105,8 +105,11 @@ before substituting your own groups or databases.
   aggregate, visualize) are skipped; set both and they run on each region
   set's mapped genes (`GREAT/genes.txt`). The output directory/label remains
   `hg38_500bp_up_100bp_down_v10clust` regardless of the database path.
+  The optional RcisTarget branch is disabled by default and is not covered
+  by the default live-verified path; offline tests cover its fail-closed
+  error handling and empty-input behavior.
   Upstream also fans these analyses out over annotation rows ending in
-  `.txt`; that branch is not ported because oxo-flow 0.35 rejects a
+  `.txt`; that `.txt` branch is not ported because oxo-flow 0.35 rejects a
   statically empty optional fan-out (E023) and the default annotation
   declares no `.txt` rows (see Fidelity).
 
