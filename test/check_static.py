@@ -226,6 +226,17 @@ _CLAIM_CUE_RE = re.compile(
     r"\b(?:optional|disabled|enabled|skipped|inactive|live[- ]verified|"
     r"by\s+default|live\s+verification|unverified)\b")
 _ANAPHORA_START_RE = re.compile(r"^(?:it|its|they|them|their|both|neither|either)\b")
+_DEMONSTRATIVE_START_RE = re.compile(r"^(?:this|that|these|those|such)\b")
+_DEMONSTRATIVE_REF_RE = re.compile(
+    r"\b(?:this|that|these|those|such)\s+"
+    r"(?:(?:optional|motif|motifs|two|both|the|a|an|specific|particular|"
+    r"relevant|same)\s+)*"
+    r"(?:branch(?:es)?|paths?|options?|modes?|motifs?|features?)\b")
+
+
+def _is_demonstrative_followup(sentence):
+    return bool(_DEMONSTRATIVE_START_RE.search(sentence)
+                or _DEMONSTRATIVE_REF_RE.search(sentence))
 
 
 def _split_sentences(text):
@@ -274,46 +285,63 @@ def _has_positive_live_claim(sentence):
     return False
 
 
-def _branch_relevant_sentences(scope_text, label):
+def _branch_scope_sentences(scope_text, label):
+    """Return (binding, followup) sentences for label in one disclosure scope."""
     active = set()
-    relevant = []
+    mentioned = set()
+    binding = []
+    followup = []
+    all_branches = {lbl for lbl, _ in MOTIF_BRANCHES}
     for sentence in _split_sentences(scope_text):
         named = {lbl for lbl, nd in MOTIF_BRANCHES if nd in sentence}
         if named:
             active = set(named)
+            mentioned.update(named)
             if label in named:
-                relevant.append(sentence)
+                binding.append(sentence)
+            continue
+        if _is_demonstrative_followup(sentence):
+            targets = mentioned or all_branches
+            if label in targets:
+                followup.append(sentence)
             continue
         if (active and label in active
                 and _ANAPHORA_START_RE.search(sentence)
                 and _CLAIM_CUE_RE.search(sentence)):
-            relevant.append(sentence)
-    return relevant
+            binding.append(sentence)
+    return binding, followup
+
+
+def _sentence_evidence(sentence):
+    opt_pos, opt_neg = _optional_claims(sentence)
+    off_pos, on_pos, neg_dis = _default_claims(sentence)
+    return (opt_pos, opt_neg, off_pos, on_pos, neg_dis,
+            bool(_NEG_LIVE_RE.search(sentence)),
+            _has_positive_live_claim(sentence))
 
 
 def _branch_disclosure_issues(blob, label):
     """Return claim problems binding one motif branch to its disclosure."""
-    relevant = _branch_relevant_sentences(blob, label)
-    if not relevant:
+    binding, followup = _branch_scope_sentences(blob, label)
+    if not binding and not followup:
         return ["must name %s in the disclosure" % label]
-    has_optional = False
-    neg_optional = False
-    off_default = False
-    on_default = False
-    neg_disabled = False
-    not_live = False
-    live_claim = False
-    for sentence in relevant:
-        opt_pos, opt_neg = _optional_claims(sentence)
-        has_optional = has_optional or opt_pos
-        neg_optional = neg_optional or opt_neg
-        off_pos, on_pos, neg_dis = _default_claims(sentence)
-        off_default = off_default or off_pos
-        on_default = on_default or on_pos
-        neg_disabled = neg_disabled or neg_dis
-        not_live = not_live or bool(_NEG_LIVE_RE.search(sentence))
-        live_claim = live_claim or _has_positive_live_claim(sentence)
     issues = []
+    if not binding:
+        issues.append("must name %s in the disclosure" % label)
+    bind_ev = [_sentence_evidence(s) for s in binding]
+    follow_ev = [_sentence_evidence(s) for s in followup]
+    all_ev = bind_ev + follow_ev
+    # Demonstrative follow-ups may reinforce a branch already disclosed in a
+    # binding sentence, but cannot themselves supply the branch's disclosure.
+    binding_has_claim = any(ev[0] or ev[2] or ev[5] for ev in bind_ev)
+    claim_ev = bind_ev + (follow_ev if binding_has_claim else [])
+    has_optional = any(ev[0] for ev in claim_ev)
+    off_default = any(ev[2] for ev in claim_ev)
+    not_live = any(ev[5] for ev in claim_ev)
+    neg_optional = any(ev[1] for ev in all_ev)
+    on_default = any(ev[3] for ev in all_ev)
+    neg_disabled = any(ev[4] for ev in all_ev)
+    live_claim = any(ev[6] for ev in all_ev)
     if neg_optional:
         issues.append("must not say %s is not optional" % label)
     elif not has_optional:
@@ -341,6 +369,8 @@ def _drop_disclosure_sentences(text):
         relevant = False
         if named:
             active = set(named)
+            relevant = True
+        elif _is_demonstrative_followup(sentence):
             relevant = True
         elif (active and _ANAPHORA_START_RE.search(sentence)
               and _CLAIM_CUE_RE.search(sentence)):
@@ -514,6 +544,17 @@ def check_docs(main_cfg):
     for label in ("pycisTarget", "RcisTarget"):
         check(_has_problem(probs, "metadata description", label),
               "mutation: contracted plural disabled negation not caught for %s" % label)
+    for sentence in (
+        "This optional branch is enabled by default and is end-to-end live-verified.",
+        "These optional branches are enabled by default and are end-to-end live-verified.",
+        "That branch is on by default and is live-verified.",
+        "However, this optional branch is enabled by default and is live-verified.",
+    ):
+        probs = _desc_problems(desc + " " + sentence)
+        for label in ("pycisTarget", "RcisTarget"):
+            check(_has_problem(probs, "metadata description", label),
+                  "mutation: appended demonstrative false claim not caught for %s: %r"
+                  % (label, sentence))
 
     # Guard-accepted equivalent truthful wordings must pass.
     valid_descriptions = (
@@ -532,6 +573,17 @@ def check_docs(main_cfg):
          base_desc + " The optional pycisTarget branch isn't enabled by default and "
          "isn't live-verified. The optional RcisTarget branch is not enabled by "
          "default and is not live-verified."),
+        ("demonstrative negative reinforcement",
+         base_desc + " The optional pycisTarget branch is disabled by default and "
+         "not end-to-end live-verified. The optional RcisTarget branch is disabled "
+         "by default and not end-to-end live-verified. This optional branch is not "
+         "covered by the default live-verified path. These optional branches are "
+         "not enabled by default."),
+        ("explicit branch + demonstrative negative follow-up",
+         base_desc + " The optional pycisTarget branch is disabled by default. "
+         "This optional branch is not end-to-end live-verified. "
+         "The optional RcisTarget branch is disabled by default. "
+         "This optional branch is not end-to-end live-verified."),
     )
     for name, new_desc in valid_descriptions:
         probs = _desc_problems(new_desc)
@@ -559,6 +611,15 @@ def check_docs(main_cfg):
             probs = motif_disclosure_problems(mutated, readme)
             check(_has_problem(probs, "metadata requirements", label),
                   "mutation: %s requirement %s not caught" % (label, kind))
+        mutated = _copy.deepcopy(meta)
+        mutated_reqs = list(mutated["installation"]["requirements"])
+        mutated_reqs[idxs[0]] = (mutated_reqs[idxs[0]] +
+                                 ". This optional branch is enabled by default and "
+                                 "is end-to-end live-verified.")
+        mutated["installation"]["requirements"] = mutated_reqs
+        probs = motif_disclosure_problems(mutated, readme)
+        check(_has_problem(probs, "metadata requirements", label),
+              "mutation: %s requirement demonstrative false claim not caught" % label)
     mutated = _copy.deepcopy(meta)
     mutated_reqs = []
     for r in mutated["installation"]["requirements"]:
@@ -618,6 +679,43 @@ def check_docs(main_cfg):
             probs = motif_disclosure_problems(meta, mut_readme)
             check(_has_problem(probs, "README %s bullet" % label, label),
                   "mutation: README %s %s not caught" % (label, kind))
+        mut_readme = _with_readme_bullet(
+            readme, marker,
+            lambda b: " ".join(b.split()) + " This optional branch is enabled by "
+                      "default and is end-to-end live-verified.\n")
+        if mut_readme is not None:
+            probs = motif_disclosure_problems(meta, mut_readme)
+            check(_has_problem(probs, "README %s bullet" % label, label),
+                  "mutation: README %s demonstrative false claim not caught" % label)
+            check(not _has_problem(probs, "README %s bullet" % other, other),
+                  "mutation: README %s demonstrative claim falsely flags %s"
+                  % (label, other))
+        mut_readme = _with_readme_bullet(
+            readme, marker,
+            lambda b: " ".join(b.split()) + " These optional branches are enabled "
+                      "by default and are end-to-end live-verified.\n")
+        if mut_readme is not None:
+            probs = motif_disclosure_problems(meta, mut_readme)
+            check(_has_problem(probs, "README %s bullet" % label, label),
+                  "mutation: README %s plural demonstrative false claim not caught" % label)
+        mut_readme = _with_readme_bullet(
+            readme, marker,
+            lambda b: " ".join(b.split()) + " This optional branch is not covered "
+                      "by the default live-verified path.\n")
+        if mut_readme is not None:
+            probs = motif_disclosure_problems(meta, mut_readme)
+            check(not probs, "valid README demonstrative negative caveat rejected for %s: %s"
+                  % (label, "; ".join(probs)))
+        new_block = (marker + ": user-provided database paths. This optional branch "
+                     "is disabled by default and is not covered by the default "
+                     "live-verified path; offline tests cover its fail-closed error "
+                     "handling and empty-input behavior.\n")
+        mut_readme = _with_readme_bullet(readme, marker, lambda b, nb=new_block: nb)
+        if mut_readme is not None:
+            probs = motif_disclosure_problems(meta, mut_readme)
+            check(_has_problem(probs, "README %s bullet" % label, label),
+                  "mutation: ambiguous demonstrative-only disclosure not rejected for %s"
+                  % label)
         new_block = (marker + " optional database paths. The optional %s branch is "
                      "off by default and outside the default live-verified path; "
                      "offline tests cover its fail-closed behavior.\n" % label)
