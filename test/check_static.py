@@ -153,6 +153,45 @@ def check_config_mirror():
     return main_cfg
 
 
+def motif_disclosure_problems(meta, readme):
+    """Return disclosure violations for the two optional motif branches."""
+    problems = []
+    desc = meta.get("description", "")
+    desc_l = desc.lower()
+    if "pycistarget" not in desc_l or "rcistarget" not in desc_l:
+        problems.append("metadata description must name both pycisTarget and RcisTarget")
+    if "disabled by default" not in desc_l:
+        problems.append("metadata description must say the motif branches are disabled by default")
+    if "neither is end-to-end live-verified" not in desc_l and "not end-to-end live-verified" not in desc_l:
+        problems.append("metadata description must say the motif branches are not live-verified")
+    reqs = meta.get("installation", {}).get("requirements", [])
+    for label, prefix in (("pycisTarget", "pycisTarget cisTarget rankings"),
+                          ("RcisTarget", "RcisTarget gene-motif rankings")):
+        matches = [r.lower() for r in reqs if r.startswith(prefix)]
+        if not matches:
+            problems.append(f"metadata requirements missing {label} entry")
+        elif not any("disabled by default" in r and "not end-to-end live-verified" in r
+                     for r in matches):
+            problems.append(
+                f"metadata requirements {label} entry must say disabled by default and "
+                "not end-to-end live-verified")
+    lower = readme.lower()
+    for label, marker in (("pycisTarget", "- **pycisTarget (user-provided)**"),
+                          ("RcisTarget", "- **RcisTarget (user-provided)**")):
+        idx = lower.find(marker.lower())
+        if idx < 0:
+            problems.append(f"README missing {label} bullet")
+            continue
+        end = lower.find("\n- **", idx + len(marker))
+        block = " ".join(lower[idx:end if end >= 0 else len(lower)].split())
+        if not ("disabled by default" in block
+                and ("not covered by the default live-verified path" in block
+                     or "not end-to-end live-verified" in block)):
+            problems.append(
+                f"README {label} bullet must say disabled by default and not live-verified")
+    return problems
+
+
 def check_docs(main_cfg):
     readme = text("README.md")
     lower = readme.lower()
@@ -191,6 +230,28 @@ def check_docs(main_cfg):
     check("600regions_test.regions_vs_motifs.rankings.feather" in readme
           and "89_motifs_test.tbl" in readme,
           "README must document the optional pycisTarget sample files")
+    problems = motif_disclosure_problems(meta, readme)
+    check(not problems, "optional motif branch disclosure: %s" % "; ".join(problems))
+    # Mutation self-tests: dropping either branch's disclosure must fail.
+    import copy as _copy
+    mutated = _copy.deepcopy(meta)
+    mutated["description"] = mutated["description"].replace(
+        "neither is end-to-end live-verified", "verified")
+    check(any("not live-verified" in p for p in motif_disclosure_problems(mutated, readme)),
+          "mutation: removing description live-verified caveat not caught")
+    mutated = _copy.deepcopy(meta)
+    mutated["installation"]["requirements"] = [
+        r.replace("; branch disabled by default and not end-to-end live-verified", "")
+        if r.startswith("RcisTarget gene-motif rankings") else r
+        for r in mutated["installation"]["requirements"]
+    ]
+    check(any("RcisTarget entry" in p for p in motif_disclosure_problems(mutated, readme)),
+          "mutation: removing RcisTarget requirement disclosure not caught")
+    mutated_readme = readme.replace(
+        "This optional branch is disabled by\n  default and is not covered by the default live-verified path",
+        "This optional branch is documented")
+    check(any("RcisTarget bullet" in p for p in motif_disclosure_problems(meta, mutated_readme)),
+          "mutation: removing RcisTarget README disclosure not caught")
 
     excluded = meta.get("excluded", [])
     check(len(excluded) == 2, "metadata.json excluded list should have exactly 2 accurate items, got %d" % len(excluded))

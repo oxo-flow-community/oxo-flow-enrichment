@@ -108,7 +108,9 @@ before substituting your own groups or databases.
   Upstream also fans these analyses out over annotation rows ending in
   `.txt`; that branch is not ported because oxo-flow 0.35 rejects a
   statically empty optional fan-out (E023) and the default annotation
-  declares no `.txt` rows (see Fidelity).
+  declares no `.txt` rows (see Fidelity). This optional branch is disabled by
+  default and is not covered by the default live-verified path; offline tests
+  cover its fail-closed error handling and empty-input behavior.
 
 **Compute** — up to 10 CPUs and 32 GB RAM per rule (defaults: 1 thread and
 32 GB per rule; the pycisTarget rule uses 10 threads as upstream). Set
