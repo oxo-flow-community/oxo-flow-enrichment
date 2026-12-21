@@ -154,64 +154,202 @@ def check_config_mirror():
 
 
 MOTIF_BRANCHES = (("pycisTarget", "pycistarget"), ("RcisTarget", "rcistarget"))
+
+_AUX_WORDS = (
+    r"(?:(?:an?|the|be|being|been|really|truly|actually|necessarily|strictly|"
+    r"considered|deemed|always|currently|presently|entirely)\s+){0,3}")
+_SUBJECT_GUARD = (
+    r"(?:(?!(?:\bis\b|\bare\b|\bwas\b|\bwere\b|\bbeen\b|\bbeing\b|"
+    r"\benabled\b|\bdisabled\b|\blive[- ]verified\b))[^.;])*")
+_NEG_OPTIONAL_RE = re.compile(
+    r"\bnon[-\s]?optional\b"
+    r"|\b(?:not|never|cannot)(?!\s+(?:only|just|merely)\b)\s+" + _AUX_WORDS + r"optional\b"
+    r"|\b\w+n't\s+" + _AUX_WORDS + r"optional\b"
+    r"|\bno\s+longer\s+(?:an?\s+)?optional\b"
+    r"|\bno\s+(?:an?\s+)?optional\s+(?:motif\s+)?(?:branch|branches)\b"
+    r"|\b(?:neither|nor)\s+(?:an?\s+)?optional\b"
+    r"|\b(?:neither|no)\b" + _SUBJECT_GUARD
+    + r"\b(?:is|are|was|were)\s+(?:not\s+)?(?:an?\s+)?optional\b")
 _OPTIONAL_RE = re.compile(r"\boptional\b")
-_NEGATED_OPTIONAL_RE = re.compile(r"\bnot\s+optional\b|\bnon[- ]?optional\b")
-_DISABLED_BY_DEFAULT_RE = re.compile(r"\b(?:disabled|off|skipped)\s+by\s+default\b")
-_NEGATED_DISABLED_RE = re.compile(
-    r"\b(?:not|never)\s+(?:be\s+)?(?:disabled|off|skipped)\s+by\s+default\b")
-_ENABLED_BY_DEFAULT_RE = re.compile(r"\b(?:enabled|on)\s+by\s+default\b")
-_NEGATED_LIVE_RE = re.compile(
-    r"\bneither\b[^.;]*\blive[- ]verified\b"
-    r"|\b(?:not|never)\s+(?:been\s+)?(?:end-to-end\s+)?live[- ]verified\b"
-    r"|\bnot\s+covered\s+by\s+the\s+(?:default\s+)?live[- ]verified\s+path\b"
-    r"|\boutside\s+the\s+(?:default\s+)?live[- ]verified\s+path\b")
-_POSITIVE_LIVE_RE = re.compile(
-    r"\b(?:is|are|has been|have been)\s+(?:end-to-end\s+)?live[- ]verified\b")
+_DISABLED_RE = re.compile(
+    r"\b(?:disabled|off|skipped|inactive)\b[\s,:-]*by\s+default\b"
+    r"|\bby\s+default\b[\s,:-]*(?:disabled|off|skipped|inactive)\b")
+_ENABLED_RE = re.compile(
+    r"\b(?:enabled|on|active|runs?|running)\b[\s,:-]*by\s+default\b"
+    r"|\bby\s+default\b[\s,:-]*(?:enabled|on|active|runs?|running)\b")
+_NEG_ENABLED_RE = re.compile(
+    r"\b(?:not|never|no\s+longer|cannot)\s+(?:be\s+|been\s+|being\s+)?"
+    r"(?:enabled|on|active|runs?|running)\b[\s,:-]*by\s+default\b"
+    r"|\b\w+n't\s+(?:(?:be|been|being)\s+)?(?:enabled|on|active|runs?|running)\b"
+    r"[\s,:-]*by\s+default\b"
+    r"|\bneither\b" + _SUBJECT_GUARD
+    + r"\b(?:is|are|was|were)\s+(?:enabled|on|active|runs?|running)\b"
+    r"[\s,:-]*by\s+default\b"
+    r"|\bnor\s+(?:(?:is|are|was|were)\s+)?(?:enabled|on|active|runs?|running)\b"
+    r"[\s,:-]*by\s+default\b"
+    r"|\bby\s+default\b[\s,:-]*(?:not|never)\s+(?:be\s+)?"
+    r"(?:enabled|on|active|runs?|running)\b")
+_NEG_DISABLED_RE = re.compile(
+    r"\b(?:not|never|cannot|no\s+longer)\s+"
+    r"(?:(?:be|being|an?|the|really|truly|actually|necessarily|strictly|always)\s+){0,3}"
+    r"(?:disabled|off|skipped|inactive)\b[\s,:-]*by\s+default\b"
+    r"|\b\w+n't\s+"
+    r"(?:(?:be|been|being|really|truly|actually|necessarily|strictly)\s+){0,2}"
+    r"(?:disabled|off|skipped|inactive)\b[\s,:-]*by\s+default\b"
+    r"|\bneither\b" + _SUBJECT_GUARD
+    + r"\b(?:is|are|was|were)\s+(?:disabled|off|skipped|inactive)\b"
+    r"[\s,:-]*by\s+default\b"
+    r"|\bnor\s+(?:(?:is|are|was|were)\s+)?(?:disabled|off|skipped|inactive)\b"
+    r"[\s,:-]*by\s+default\b"
+    r"|\bby\s+default\b[\s,:-]*(?:not|never|cannot)\s+"
+    r"(?:(?:be|being)\s+)?(?:disabled|off|skipped|inactive)\b")
+_LIVE_RE = re.compile(r"\blive[- ]verified\b")
+_LIVE_PATH_RE = re.compile(r"\blive[- ]verified(?:\s+default)?\s+path\b")
+_NEG_LIVE_RE = re.compile(
+    r"\b(?:not|never|cannot|no\s+longer)\s+(?:be\s+|been\s+|being\s+)?"
+    r"(?:end-to-end\s+)?live[- ]verified\b"
+    r"|\b\w+n't\s+(?:(?:be|been|being)\s+)?(?:end-to-end\s+)?live[- ]verified\b"
+    r"|\bneither\b" + _SUBJECT_GUARD
+    + r"\b(?:is|are|was|were)\s+(?:end-to-end\s+)?live[- ]verified\b"
+    r"|\bnor\s+(?:(?:is|are|was|were)\s+)?(?:end-to-end\s+)?live[- ]verified\b"
+    r"|\b(?:not\s+(?:been\s+)?(?:covered\s+by|part\s+of|included\s+in|in|on|within|subject\s+to)|"
+    r"outside(?:\s+of)?|excluded\s+from|left\s+out\s+of|"
+    r"never\s+(?:been\s+)?(?:covered\s+by|part\s+of|in|on))\b[^.;]*"
+    r"\blive[- ]verified(?:\s+default)?\s+path\b"
+    r"|\b\w+n't\s+(?:been\s+)?(?:covered\s+by|part\s+of|included\s+in|in|on|within)\b"
+    r"[^.;]*\blive[- ]verified(?:\s+default)?\s+path\b"
+    r"|\bnot\b[^.;]*\bcovered\s+by\b[^.;]*\blive[- ]verified\b")
+_POS_LIVE_PATH_RE = re.compile(
+    r"\b(?:is|are|was|were|has\s+been|have\s+been|included\s+in|covered\s+by|"
+    r"part\s+of|on|within)\b[^.;]*\blive[- ]verified(?:\s+default)?\s+path\b")
+_CLAIM_CUE_RE = re.compile(
+    r"\b(?:optional|disabled|enabled|skipped|inactive|live[- ]verified|"
+    r"by\s+default|live\s+verification|unverified)\b")
+_ANAPHORA_START_RE = re.compile(r"^(?:it|its|they|them|their|both|neither|either)\b")
 
 
-def _has_positive_live_claim(lower):
-    """True when a sentence claims a branch is live-verified (not negated)."""
-    for match in _POSITIVE_LIVE_RE.finditer(lower):
-        prefix = lower[:match.start()]
-        if not re.search(r"\b(?:not|never|neither|no longer)\s+"
-                         r"(?:[a-z][a-z-]*\s+){0,3}$", prefix):
+def _split_sentences(text):
+    norm = " ".join(text.replace("’", "'").split()).lower()
+    if not norm:
+        return []
+    return [s.strip() for s in re.split(r"(?<=[.!?])\s+", norm) if s.strip()]
+
+
+def _overlaps(span, spans):
+    start, end = span
+    return any(ns < end and start < ne for ns, ne in spans)
+
+
+def _optional_claims(sentence):
+    neg_spans = [m.span() for m in _NEG_OPTIONAL_RE.finditer(sentence)]
+    has_pos = any(not _overlaps(m.span(), neg_spans)
+                  for m in _OPTIONAL_RE.finditer(sentence))
+    return has_pos, bool(neg_spans)
+
+
+def _default_claims(sentence):
+    neg_disabled = [m.span() for m in _NEG_DISABLED_RE.finditer(sentence)]
+    neg_enabled = [m.span() for m in _NEG_ENABLED_RE.finditer(sentence)]
+    disabled = [m.span() for m in _DISABLED_RE.finditer(sentence)]
+    enabled = [m.span() for m in _ENABLED_RE.finditer(sentence)]
+    off_default = (any(not _overlaps(sp, neg_disabled) for sp in disabled)
+                   or bool(neg_enabled))
+    on_default = any(not _overlaps(sp, neg_enabled) for sp in enabled)
+    return off_default, on_default, bool(neg_disabled)
+
+
+def _has_positive_live_claim(sentence):
+    neg_spans = [m.span() for m in _NEG_LIVE_RE.finditer(sentence)]
+    for match in _POS_LIVE_PATH_RE.finditer(sentence):
+        if not _overlaps(match.span(), neg_spans):
             return True
+    path_spans = [m.span() for m in _LIVE_PATH_RE.finditer(sentence)]
+    for match in _LIVE_RE.finditer(sentence):
+        span = match.span()
+        if _overlaps(span, neg_spans):
+            continue
+        if any(ps <= span[0] and span[1] <= pe for ps, pe in path_spans):
+            continue
+        return True
     return False
+
+
+def _branch_relevant_sentences(scope_text, label):
+    active = set()
+    relevant = []
+    for sentence in _split_sentences(scope_text):
+        named = {lbl for lbl, nd in MOTIF_BRANCHES if nd in sentence}
+        if named:
+            active = set(named)
+            if label in named:
+                relevant.append(sentence)
+            continue
+        if (active and label in active
+                and _ANAPHORA_START_RE.search(sentence)
+                and _CLAIM_CUE_RE.search(sentence)):
+            relevant.append(sentence)
+    return relevant
 
 
 def _branch_disclosure_issues(blob, label):
     """Return claim problems binding one motif branch to its disclosure."""
-    needle = label.lower()
-    sentences = [
-        s for s in re.split(r"(?<=[.!?])\s+", " ".join(blob.split()))
-        if needle in s.lower()
-    ]
-    if not sentences:
-        return ["must name %s in the disclosure sentence" % label]
-    best = None
-    for sentence in sentences:
-        low = sentence.lower()
-        issues = []
-        if _NEGATED_OPTIONAL_RE.search(low):
-            issues.append("must not say %s is not optional" % label)
-        elif not _OPTIONAL_RE.search(low):
-            issues.append("must say %s is optional" % label)
-        if _NEGATED_DISABLED_RE.search(low):
-            issues.append("must not negate that %s is disabled by default" % label)
-        elif _ENABLED_BY_DEFAULT_RE.search(low):
-            issues.append("must not say %s is enabled by default" % label)
-        if (not _DISABLED_BY_DEFAULT_RE.search(low)
-                or _NEGATED_DISABLED_RE.search(low)):
-            issues.append("must say %s is disabled by default" % label)
-        if _has_positive_live_claim(low):
-            issues.append("must not say %s is live-verified" % label)
-        if not _NEGATED_LIVE_RE.search(low):
-            issues.append("must say %s is not end-to-end live-verified" % label)
-        if not issues:
-            return []
-        if best is None or len(issues) < len(best):
-            best = issues
-    return best
+    relevant = _branch_relevant_sentences(blob, label)
+    if not relevant:
+        return ["must name %s in the disclosure" % label]
+    has_optional = False
+    neg_optional = False
+    off_default = False
+    on_default = False
+    neg_disabled = False
+    not_live = False
+    live_claim = False
+    for sentence in relevant:
+        opt_pos, opt_neg = _optional_claims(sentence)
+        has_optional = has_optional or opt_pos
+        neg_optional = neg_optional or opt_neg
+        off_pos, on_pos, neg_dis = _default_claims(sentence)
+        off_default = off_default or off_pos
+        on_default = on_default or on_pos
+        neg_disabled = neg_disabled or neg_dis
+        not_live = not_live or bool(_NEG_LIVE_RE.search(sentence))
+        live_claim = live_claim or _has_positive_live_claim(sentence)
+    issues = []
+    if neg_optional:
+        issues.append("must not say %s is not optional" % label)
+    elif not has_optional:
+        issues.append("must say %s is optional" % label)
+    if on_default:
+        issues.append("must not say %s is enabled by default" % label)
+    if neg_disabled:
+        issues.append("must not negate that %s is disabled by default" % label)
+    if not off_default:
+        issues.append("must say %s is disabled by default" % label)
+    if live_claim:
+        issues.append("must not say %s is live-verified" % label)
+    if not not_live:
+        issues.append("must say %s is not end-to-end live-verified" % label)
+    return issues
+
+
+def _drop_disclosure_sentences(text):
+    """Drop branch-disclosure sentences from text (used to build mutations)."""
+    kept = []
+    removed = False
+    active = set()
+    for sentence in _split_sentences(text):
+        named = {lbl for lbl, nd in MOTIF_BRANCHES if nd in sentence}
+        relevant = False
+        if named:
+            active = set(named)
+            relevant = True
+        elif (active and _ANAPHORA_START_RE.search(sentence)
+              and _CLAIM_CUE_RE.search(sentence)):
+            relevant = True
+        if relevant and _CLAIM_CUE_RE.search(sentence):
+            removed = True
+            continue
+        kept.append(sentence)
+    return " ".join(kept), removed
 
 
 def _readme_bullet_span(readme, marker):
@@ -245,17 +383,6 @@ def _with_readme_bullet(readme, marker, transform):
     block = "\n".join(lines[span[0]:span[1]])
     transformed = transform(block)
     return "\n".join(lines[:span[0]] + transformed.splitlines() + lines[span[1]:])
-
-
-def _replace_disclosure_sentence(blob, new_sentence):
-    """Replace the sentence carrying both 'disabled by default' and live-verified caveats."""
-    parts = re.split(r"(?<=[.!?])\s+", blob)
-    for i, part in enumerate(parts):
-        low = part.lower()
-        if "disabled by default" in low and ("live-verified" in low or "live verified" in low):
-            parts[i] = new_sentence
-            return " ".join(parts)
-    return None
 
 
 def motif_disclosure_problems(meta, readme):
@@ -326,219 +453,179 @@ def check_docs(main_cfg):
           "README must document the optional pycisTarget sample files")
     problems = motif_disclosure_problems(meta, readme)
     check(not problems, "optional motif branch disclosure: %s" % "; ".join(problems))
-    # Mutation self-tests: semantic per-branch sensitivity, not exact phrases.
+    # Mutation and equivalence self-tests: structural/semantic, not exact phrases.
     import copy as _copy
     desc = meta["description"]
-    pre_fix = _replace_disclosure_sentence(
-        desc, "The optional pycisTarget branch is disabled by default and "
-              "not end-to-end live-verified.")
-    check(pre_fix is not None,
-          "mutation setup: description disclosure sentence not found")
-    if pre_fix is not None:
-        mutated = _copy.deepcopy(meta)
-        mutated["description"] = pre_fix
-        probs = motif_disclosure_problems(mutated, readme)
-        check(any("metadata description" in p and "RcisTarget" in p for p in probs),
-              "mutation: pre-fix pycisTarget-only description not caught for RcisTarget")
-        check(not any("metadata description" in p and "pycisTarget" in p for p in probs),
-              "mutation: pre-fix description falsely flags pycisTarget")
-    partial = _replace_disclosure_sentence(
-        desc, "The optional pycisTarget branch and its bundled sample database are "
-              "disabled by default and neither is end-to-end live-verified; the "
-              "live-verified default path covers LOLA, GREAT and GSEApy ORA/preranked.")
-    check(partial is not None,
-          "mutation setup: partial-regression sentence could not be built")
-    if partial is not None:
-        mutated = _copy.deepcopy(meta)
-        mutated["description"] = partial
-        probs = motif_disclosure_problems(mutated, readme)
-        check(any("metadata description" in p and "RcisTarget" in p for p in probs),
-              "mutation: pycisTarget-only caveat + stray 'neither' not caught for RcisTarget")
-        check(not any("metadata description" in p and "pycisTarget" in p for p in probs),
-              "mutation: partial regression falsely flags pycisTarget")
-    rci_only = _replace_disclosure_sentence(
-        desc, "The optional RcisTarget branch is disabled by default and not "
-              "end-to-end live-verified; the live-verified default path covers "
-              "LOLA, GREAT and GSEApy ORA/preranked.")
-    check(rci_only is not None,
-          "mutation setup: RcisTarget-only sentence could not be built")
-    if rci_only is not None:
-        mutated = _copy.deepcopy(meta)
-        mutated["description"] = rci_only
-        probs = motif_disclosure_problems(mutated, readme)
-        check(any("metadata description" in p and "pycisTarget" in p for p in probs),
-              "mutation: single-branch pycisTarget description omission not caught")
-        check(not any("metadata description" in p and "RcisTarget" in p for p in probs),
-              "mutation: RcisTarget-only description falsely flags RcisTarget")
-    no_optional = _replace_disclosure_sentence(
-        desc, "The pycisTarget and RcisTarget motif branches are disabled by default "
-              "(their user-provided database/annotation paths are empty) and neither is "
-              "end-to-end live-verified; the live-verified default path covers LOLA, "
-              "GREAT and GSEApy ORA/preranked.")
-    check(no_optional is not None,
-          "mutation setup: dropping optional description sentence could not be built")
-    if no_optional is not None:
-        mutated = _copy.deepcopy(meta)
-        mutated["description"] = no_optional
-        probs = motif_disclosure_problems(mutated, readme)
-        check(any("metadata description" in p and "optional" in p for p in probs),
-              "mutation: dropping 'optional' from description not caught")
-    enabled_desc = _replace_disclosure_sentence(
-        desc, "The optional motif branches — pycisTarget and RcisTarget — are enabled "
-              "by default (their user-provided database/annotation paths are empty) and "
-              "neither is end-to-end live-verified; the live-verified default path "
-              "covers LOLA, GREAT and GSEApy ORA/preranked.")
-    check(enabled_desc is not None,
-          "mutation setup: enabled-by-default description sentence could not be built")
-    if enabled_desc is not None:
-        mutated = _copy.deepcopy(meta)
-        mutated["description"] = enabled_desc
-        probs = motif_disclosure_problems(mutated, readme)
-        check(any("metadata description" in p and "enabled by default" in p for p in probs),
-              "mutation: description 'enabled by default' false claim not caught")
-    neg_disabled = _replace_disclosure_sentence(
-        desc, "The optional motif branches — pycisTarget and RcisTarget — are not "
-              "disabled by default (their user-provided database/annotation paths are "
-              "empty) and neither is end-to-end live-verified; the live-verified default "
-              "path covers LOLA, GREAT and GSEApy ORA/preranked.")
-    check(neg_disabled is not None,
-          "mutation setup: negated disabled-by-default description sentence not built")
-    if neg_disabled is not None:
-        mutated = _copy.deepcopy(meta)
-        mutated["description"] = neg_disabled
-        probs = motif_disclosure_problems(mutated, readme)
-        check(any("metadata description" in p and "disabled by default" in p for p in probs),
-              "mutation: description 'not disabled by default' not caught")
-    live_claim = _replace_disclosure_sentence(
-        desc, "The optional motif branches — pycisTarget and RcisTarget — are disabled "
-              "by default (their user-provided database/annotation paths are empty) and "
-              "both are end-to-end live-verified; the live-verified default path covers "
-              "LOLA, GREAT and GSEApy ORA/preranked.")
-    check(live_claim is not None,
-          "mutation setup: live-verified false-claim description sentence not built")
-    if live_claim is not None:
-        mutated = _copy.deepcopy(meta)
-        mutated["description"] = live_claim
-        probs = motif_disclosure_problems(mutated, readme)
-        check(any("metadata description" in p and "live-verified" in p for p in probs),
-              "mutation: description live-verified false claim not caught")
-    indiv = _replace_disclosure_sentence(
-        desc, "The pycisTarget branch is optional, disabled by default, and not "
-              "end-to-end live-verified. The RcisTarget branch is optional, disabled "
-              "by default, and not end-to-end live-verified.")
-    check(indiv is not None and indiv != desc,
-          "mutation setup: per-branch description rewording not built")
-    if indiv is not None:
-        mutated = _copy.deepcopy(meta)
-        mutated["description"] = indiv
-        probs = motif_disclosure_problems(mutated, readme)
-        check(not probs,
-              "clearer per-branch description rewording rejected: %s" % "; ".join(probs))
+    base_desc, dropped = _drop_disclosure_sentences(desc)
+    check(dropped, "mutation setup: no description disclosure sentence found")
+    base_desc = base_desc.strip()
 
+    def _desc_problems(new_desc):
+        mutated = _copy.deepcopy(meta)
+        mutated["description"] = new_desc.strip()
+        return motif_disclosure_problems(mutated, readme)
+
+    def _has_problem(probs, scope, label):
+        return any(scope in p and label in p for p in probs)
+
+    # Single-branch omissions with both names retained in surrounding text.
+    pyci_only = (base_desc + " The optional pycisTarget branch is disabled by "
+                 "default and not end-to-end live-verified.")
+    probs = _desc_problems(pyci_only)
+    check(_has_problem(probs, "metadata description", "RcisTarget"),
+          "mutation: pycisTarget-only description not caught for RcisTarget")
+    check(not _has_problem(probs, "metadata description", "pycisTarget"),
+          "mutation: pycisTarget-only description falsely flags pycisTarget")
+    stray = (base_desc + " The optional pycisTarget branch and its bundled sample "
+             "database are disabled by default and neither is end-to-end "
+             "live-verified; the live-verified default path covers LOLA, GREAT and "
+             "GSEApy ORA/preranked.")
+    probs = _desc_problems(stray)
+    check(_has_problem(probs, "metadata description", "RcisTarget"),
+          "mutation: pycisTarget-only caveat with stray 'neither' not caught for RcisTarget")
+    check(not _has_problem(probs, "metadata description", "pycisTarget"),
+          "mutation: stray-neither description falsely flags pycisTarget")
+    rci_only = (base_desc + " The optional RcisTarget branch is disabled by default "
+                "and not end-to-end live-verified.")
+    probs = _desc_problems(rci_only)
+    check(_has_problem(probs, "metadata description", "pycisTarget"),
+          "mutation: RcisTarget-only description not caught for pycisTarget")
+    check(not _has_problem(probs, "metadata description", "RcisTarget"),
+          "mutation: RcisTarget-only description falsely flags RcisTarget")
+
+    # False/negated claims appended to guard-valid description still fail.
+    for label in ("pycisTarget", "RcisTarget"):
+        bad_sentences = (
+            "%s is enabled by default and is end-to-end live-verified." % label,
+            "The optional %s branch isn't disabled by default and is not "
+            "end-to-end live-verified." % label,
+            "The %s branch is not an optional branch; it is disabled by default "
+            "and is not covered by the default live-verified path." % label,
+            "%s is on the live-verified path." % label,
+        )
+        for sentence in bad_sentences:
+            probs = _desc_problems(desc + " " + sentence)
+            check(_has_problem(probs, "metadata description", label),
+                  "mutation: appended false/negated claim not caught for %s: %r"
+                  % (label, sentence))
+    plural_neg = (desc + " The optional motif branches — pycisTarget and RcisTarget "
+                  "— aren't disabled by default and neither is live-verified.")
+    probs = _desc_problems(plural_neg)
+    for label in ("pycisTarget", "RcisTarget"):
+        check(_has_problem(probs, "metadata description", label),
+              "mutation: contracted plural disabled negation not caught for %s" % label)
+
+    # Guard-accepted equivalent truthful wordings must pass.
+    valid_descriptions = (
+        ("per-branch sentences",
+         base_desc + " The pycisTarget branch is optional, disabled by default, and "
+         "not end-to-end live-verified. The RcisTarget branch is optional, disabled "
+         "by default, and not end-to-end live-verified."),
+        ("off/skipped + outside path synonyms",
+         base_desc + " The optional pycisTarget branch is off by default and outside "
+         "the default live-verified path. The optional RcisTarget branch is skipped "
+         "by default and outside the default live-verified path."),
+        ("neither-of wording",
+         base_desc + " Neither of the optional motif branches, pycisTarget and "
+         "RcisTarget, is live-verified; both are disabled by default."),
+        ("contracted negative caveat",
+         base_desc + " The optional pycisTarget branch isn't enabled by default and "
+         "isn't live-verified. The optional RcisTarget branch is not enabled by "
+         "default and is not live-verified."),
+    )
+    for name, new_desc in valid_descriptions:
+        probs = _desc_problems(new_desc)
+        check(not probs, "valid description wording rejected (%s): %s"
+              % (name, "; ".join(probs)))
+
+    # Requirements: structural per-branch omission/false-claim mutations and
+    # synonym acceptance, independent of the repository's requirement wording.
+    reqs = meta.get("installation", {}).get("requirements", [])
     for label, prefix in (("pycisTarget", "pycisTarget cisTarget rankings"),
                           ("RcisTarget", "RcisTarget gene-motif rankings")):
-        reqs = _copy.deepcopy(meta["installation"]["requirements"])
-        changed = False
-        for i, r in enumerate(reqs):
-            if r.startswith(prefix):
-                nr = re.sub(r"\bdisabled by default\b", "enabled by default", r)
-                nr = re.sub(r"\bnot end-to-end live-verified\b",
-                            "end-to-end live-verified", nr)
-                if nr != r:
-                    changed = True
-                    reqs[i] = nr
-        check(changed, "mutation setup: %s requirement disclosure not found" % label)
-        mutated = _copy.deepcopy(meta)
-        mutated["installation"]["requirements"] = reqs
-        probs = motif_disclosure_problems(mutated, readme)
-        check(any("metadata requirements" in p and label in p for p in probs),
-              "mutation: removing %s requirement disclosure not caught" % label)
+        idxs = [i for i, r in enumerate(reqs) if r.startswith(prefix)]
+        check(bool(idxs), "mutation setup: missing requirements entry for %s" % label)
+        if not idxs:
+            continue
+        for replacement, kind in (
+            (prefix + " database paths.", "omission"),
+            (prefix + " database paths; optional, enabled by default and "
+             "end-to-end live-verified.", "false claim"),
+        ):
+            mutated = _copy.deepcopy(meta)
+            mutated_reqs = list(mutated["installation"]["requirements"])
+            mutated_reqs[idxs[0]] = replacement
+            mutated["installation"]["requirements"] = mutated_reqs
+            probs = motif_disclosure_problems(mutated, readme)
+            check(_has_problem(probs, "metadata requirements", label),
+                  "mutation: %s requirement %s not caught" % (label, kind))
+    mutated = _copy.deepcopy(meta)
+    mutated_reqs = []
+    for r in mutated["installation"]["requirements"]:
+        if r.startswith("pycisTarget cisTarget rankings"):
+            mutated_reqs.append("pycisTarget cisTarget rankings (.feather), "
+                                "optional; off by default and outside the default "
+                                "live-verified path")
+        elif r.startswith("RcisTarget gene-motif rankings"):
+            mutated_reqs.append("RcisTarget gene-motif rankings (.feather), "
+                                "optional; skipped by default and outside the default "
+                                "live-verified path")
+        else:
+            mutated_reqs.append(r)
+    mutated["installation"]["requirements"] = mutated_reqs
+    probs = motif_disclosure_problems(mutated, readme)
+    check(not probs, "valid requirement synonym rewording rejected: %s"
+          % "; ".join(probs))
 
+    # README: structural bullet omissions/scoping/false claims and synonyms.
     pyci_marker = "- **pycisTarget (user-provided)**"
     rci_marker = "- **RcisTarget (user-provided)**"
-    rci_block = _readme_bullet_block(readme, rci_marker)
-    check(rci_block is not None and "**Compute**" not in rci_block
-          and "Deviations from upstream" not in rci_block,
-          "README RcisTarget guard block is not scoped to its bullet")
-    mut_readme = _with_readme_bullet(
-        readme, pyci_marker,
-        lambda b: _replace_disclosure_sentence(
-            " ".join(b.split()), "The pycisTarget branch is documented.") or b)
-    check(mut_readme is not None and mut_readme != readme,
-          "mutation setup: pycisTarget README disclosure sentence not found")
-    if mut_readme is not None:
-        probs = motif_disclosure_problems(meta, mut_readme)
-        check(any("README pycisTarget bullet" in p for p in probs),
-              "mutation: removing pycisTarget README disclosure not caught")
-        check(not any("README RcisTarget bullet" in p for p in probs),
-              "mutation: pycisTarget README omission falsely flags RcisTarget")
-    mut_readme = _with_readme_bullet(
-        readme, rci_marker,
-        lambda b: _replace_disclosure_sentence(
-            " ".join(b.split()), "The RcisTarget branch is documented.") or b)
-    check(mut_readme is not None and mut_readme != readme,
-          "mutation setup: RcisTarget README disclosure sentence not found")
-    if mut_readme is not None:
-        scoped = mut_readme + (
-            "\n\nThe optional RcisTarget branch is disabled by default and is not "
-            "covered by the default live-verified path.\n")
-        probs = motif_disclosure_problems(meta, scoped)
-        check(any("README RcisTarget bullet" in p for p in probs),
-              "mutation: RcisTarget README disclosure outside its bullet not caught")
-        check(not any("README pycisTarget bullet" in p for p in probs),
-              "mutation: RcisTarget README omission falsely flags pycisTarget")
-    mut_readme = _with_readme_bullet(
-        readme, rci_marker,
-        lambda b: _replace_disclosure_sentence(
-            " ".join(b.split()),
-            "The optional RcisTarget branch is enabled by default and is not covered "
-            "by the default live-verified path; offline tests cover its fail-closed "
-            "error handling and empty-input behavior.") or b)
-    check(mut_readme is not None and mut_readme != readme,
-          "mutation setup: RcisTarget README disclosure sentence not found")
-    if mut_readme is not None:
-        probs = motif_disclosure_problems(meta, mut_readme)
-        check(any("README RcisTarget bullet" in p and "enabled by default" in p
-                  for p in probs),
-              "mutation: RcisTarget README 'enabled by default' false claim not caught")
-    mut_readme = _with_readme_bullet(
-        readme, rci_marker,
-        lambda b: _replace_disclosure_sentence(
-            " ".join(b.split()),
-            "The optional RcisTarget branch is disabled by default and is "
-            "end-to-end live-verified; offline tests cover its fail-closed error "
-            "handling and empty-input behavior.") or b)
-    check(mut_readme is not None and mut_readme != readme,
-          "mutation setup: RcisTarget README disclosure sentence not found")
-    if mut_readme is not None:
-        probs = motif_disclosure_problems(meta, mut_readme)
-        check(any("README RcisTarget bullet" in p and "live-verified" in p
-                  for p in probs),
-              "mutation: RcisTarget README live-verified false claim not caught")
-    reworded = _with_readme_bullet(
-        readme, rci_marker,
-        lambda b: _replace_disclosure_sentence(
-            " ".join(b.split()),
-            "The RcisTarget branch is optional, disabled by default, and not "
-            "covered by the default live-verified path.") or b)
-    check(reworded is not None and reworded != readme,
-          "mutation setup: RcisTarget README rewording not built")
-    if reworded is not None:
-        probs = motif_disclosure_problems(meta, reworded)
-        check(not probs,
-              "clearer RcisTarget README rewording rejected: %s" % "; ".join(probs))
-    reworded = _with_readme_bullet(
-        readme, pyci_marker,
-        lambda b: _replace_disclosure_sentence(
-            " ".join(b.split()),
-            "The pycisTarget branch is optional and not end-to-end live-verified, "
-            "and is disabled by default.") or b)
-    check(reworded is not None and reworded != readme,
-          "mutation setup: pycisTarget README rewording not built")
-    if reworded is not None:
-        probs = motif_disclosure_problems(meta, reworded)
-        check(not probs,
-              "clearer pycisTarget README rewording rejected: %s" % "; ".join(probs))
+    for label, marker in (("pycisTarget", pyci_marker), ("RcisTarget", rci_marker)):
+        other = "RcisTarget" if label == "pycisTarget" else "pycisTarget"
+        mut_readme = _with_readme_bullet(
+            readme, marker,
+            lambda b, m=marker: m + " user-provided database paths.\n")
+        check(mut_readme is not None and mut_readme != readme,
+              "mutation setup: %s README bullet not found" % label)
+        if mut_readme is not None:
+            probs = motif_disclosure_problems(meta, mut_readme)
+            check(_has_problem(probs, "README %s bullet" % label, label),
+                  "mutation: removing %s README disclosure not caught" % label)
+            check(not _has_problem(probs, "README %s bullet" % other, other),
+                  "mutation: %s README omission falsely flags %s" % (label, other))
+            if label == "RcisTarget":
+                scoped = mut_readme + (
+                    "\n\nThe optional RcisTarget branch is off by default and outside "
+                    "the default live-verified path.\n")
+                probs = motif_disclosure_problems(meta, scoped)
+                check(_has_problem(probs, "README RcisTarget bullet", "RcisTarget"),
+                      "mutation: RcisTarget README disclosure outside its bullet not caught")
+        bad_blocks = (
+            (marker + " The optional %s branch is enabled by default and is "
+             "end-to-end live-verified.\n" % label, "enabled/live false claim"),
+            (marker + " The optional %s branch isn't disabled by default and "
+             "isn't live-verified.\n" % label, "contracted disabled negation"),
+            (marker + " The %s branch is not an optional branch; it is disabled "
+             "by default and not end-to-end live-verified.\n" % label,
+             "negated optional claim"),
+        )
+        for new_block, kind in bad_blocks:
+            mut_readme = _with_readme_bullet(
+                readme, marker, lambda b, nb=new_block: nb)
+            if mut_readme is None:
+                check(False, "mutation setup: %s README bullet not found" % label)
+                continue
+            probs = motif_disclosure_problems(meta, mut_readme)
+            check(_has_problem(probs, "README %s bullet" % label, label),
+                  "mutation: README %s %s not caught" % (label, kind))
+        new_block = (marker + " optional database paths. The optional %s branch is "
+                     "off by default and outside the default live-verified path; "
+                     "offline tests cover its fail-closed behavior.\n" % label)
+        mut_readme = _with_readme_bullet(readme, marker, lambda b, nb=new_block: nb)
+        if mut_readme is not None:
+            probs = motif_disclosure_problems(meta, mut_readme)
+            check(not probs, "valid README synonym rewording rejected for %s: %s"
+                  % (label, "; ".join(probs)))
 
     excluded = meta.get("excluded", [])
     check(len(excluded) == 2, "metadata.json excluded list should have exactly 2 accurate items, got %d" % len(excluded))
