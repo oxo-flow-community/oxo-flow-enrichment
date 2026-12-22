@@ -3,7 +3,7 @@
   "title": "Region set and gene set enrichment: LOLA, GREAT, pycisTarget and GSEA",
   "origin": "port",
   "rating": "live-verified",
-  "engine": "snakemake",
+  "engine": "oxo-flow",
   "source": {
     "repo": "epigen/enrichment_analysis",
     "url": "https://github.com/epigen/enrichment_analysis",
@@ -93,9 +93,9 @@
     "bioconductor-rtracklayer",
     "bioconductor-org.hs.eg.db"
   ],
-  "description": "Run the region set and gene set enrichment analysis (LOLA, rGREAT, pycisTarget, RcisTarget, GSEApy ORA and preranked GSEA) on the bundled Corces demo dataset. The default rule graph is static blocks for the demo's two feature-set groups (ATAC, RNA) and databases (Azimuth_2023, Reactome, LOLACore): feature-set paths inside those group slots come from [config] in main.oxoflow, while different groups or additional databases require editing the module blocks; config/annotation.csv is exported for reproducibility but is not read to build the DAG. Every tool applies its own multiple-test correction; the workflow produces per-set enrichment plots, per-group summary plots, and reproducibility exports (configs/ and envs/). Official port of epigen/enrichment_analysis v3.0.1 with tool versions and commands pinned to the source; audit fixes preserve LOLA's Fisher odds ratio and stage a per-process scratch LOLA database so reference DBs stay untouched (read-only/concurrency-safe), mark legitimate zero-row/zero-byte outputs and fail closed on unmarked/truncated inputs, export runtime-effective config from the engine checkpoint with config-change rerun invalidation, parse GSEApy overlap strings explicitly, fail closed on unsupported database extensions, and pass pycisTarget annotations in its CLI's space-separated form. The optional motif branches — pycisTarget and RcisTarget — are disabled by default (their user-provided database/annotation paths are empty) and neither is end-to-end live-verified; the live-verified default path covers LOLA, GREAT and GSEApy ORA/preranked.",
+  "description": "Run the region set and gene set enrichment analysis (LOLA, rGREAT, pycisTarget, RcisTarget, GSEApy ORA and preranked GSEA) on the bundled Corces demo dataset. The default rule graph is static blocks for the demo's two feature-set groups (ATAC, RNA) and databases (Azimuth_2023, Reactome, LOLACore): feature-set paths inside those group slots come from [config] in main.oxoflow, while different groups or additional databases require editing the module blocks; config/annotation.csv is exported for reproducibility but is not read to build the DAG. Every tool applies its own multiple-test correction; the workflow produces per-set enrichment plots, per-group summary plots, and reproducibility exports (configs/ and the declared envs/ specs via oxo-flow report --versions-yml). Official port of epigen/enrichment_analysis v3.0.1 with tool versions and commands pinned to the source. The default path (LOLA, GREAT, GSEApy ORA/preranked) is tested end-to-end: LOLA's Fisher odds ratio is preserved, reference databases stay untouched through a per-process scratch copy (read-only/concurrency-safe), stale rows are cleared on rerun and unmarked/truncated inputs fail closed, the runtime-effective config is exported with config-change rerun invalidation, GSEApy overlap strings are parsed explicitly, unsupported database extensions fail closed, and pycisTarget annotations are passed in its CLI's space-separated form. The optional motif branches — pycisTarget and RcisTarget — are disabled by default (their user-provided database/annotation paths are empty) and neither is end-to-end live-verified.",
   "installation": {
-    "engine": "oxo-flow >= 0.17.0 (report annotations; older engines ignore them; main.oxoflow declares min_version 0.11.0)",
+    "engine": "oxo-flow >= 0.38.0 (tested with 0.38.0; CI-pinned release asset with SHA-256; report annotations need >= 0.17.0; main.oxoflow declares min_version 0.38.0)",
     "toolchain": "conda envs — pinned (conda/mamba at runtime; five environments declared in main.oxoflow, exact version pins: upstream pins plus pinned live-path additions)",
     "requirements": [
       "static-block scope: groups ATAC/RNA and databases Azimuth_2023/Reactome/LOLACore are baked into modules/*.oxoflow rule names, paths and commands; [config] keys in main.oxoflow drive feature-set paths/lists within those slots; changing groups or adding databases requires editing the module blocks (see README Adapting to your own data)",
@@ -106,7 +106,7 @@
       "LOLA region database for the genome of interest (e.g. LOLACore hg38; lola_db_LOLACore; label LOLACore is fixed)",
       "pycisTarget cisTarget rankings (.feather, pycistarget_db) and motif annotation table (path_to_motif_annotations), optional; both empty by default; output/label directory follows pycistarget_db_label, default hg38_screen_v10clust; annotations_to_use is a space-separated list of annotation columns; branch disabled by default and not end-to-end live-verified",
       "RcisTarget gene-motif rankings (.feather) and motif-to-TF annotation table (optional; both empty by default; output label hg38_500bp_up_100bp_down_v10clust is fixed); branch disabled by default and not end-to-end live-verified",
-      "compute: up to 10 CPUs and 32 GB RAM per rule (defaults: 1 thread / 32 GB per rule; pycisTarget uses 10 threads as upstream)",
+      "compute: up to 10 CPUs and 32 GB RAM per rule (defaults: 1 thread / 32 GB per rule; pycisTarget uses 10 threads as upstream); total memory ~= -j x per-rule memory (e.g. -j 4 can request ~128 GB)",
       "disk: modest — enrichment tables, per-set plots, and pycisTarget HDF5 outputs (a few GB)"
     ]
   },

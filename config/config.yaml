@@ -49,12 +49,12 @@ rcistarget_nesThreshold: 3
 rcistarget_aucMaxRank_factor: 0.05
 rcistarget_geneErnMethod: aprox
 rcistarget_geneErnMaxRank: 5000
-great_min_gene_set_size: 0
-great_mode: basalPlusExt
-great_basal_upstream: 5000
-great_basal_downstream: 1000
-great_extension: 1000000
-great_map_associated_regions: 1
+great_min_gene_set_size: 0  # minimum gene-set size; 0 = no minimum
+great_mode: basalPlusExt  # GREAT association mode
+great_basal_upstream: 5000  # bp upstream of TSS in the basal region
+great_basal_downstream: 1000  # bp downstream of TSS in the basal region
+great_extension: 1000000  # bp maximum extension from the basal region (1 Mb)
+great_map_associated_regions: 1  # 1 = map each region to associated genes
 cn_ORA_GSEApy_top_n: 25
 cn_ORA_GSEApy_p_value: P_value
 cn_ORA_GSEApy_adj_pvalue: Adjusted_P_value
@@ -91,14 +91,17 @@ cn_RcisTarget_adj_pvalue: NES
 cn_RcisTarget_effect_size: NES
 cn_RcisTarget_overlap: nEnrGenes
 cn_RcisTarget_term: description
-adjp_th_ORA_GSEApy: 0.05
-adjp_th_preranked_GSEApy: 0.05
-adjp_th_GREAT: 0.01
-adjp_th_LOLA: 0.01
-adjp_th_pycisTarget: 5
-adjp_th_RcisTarget: 5
-top_terms_n: 5
-adjp_cap: 4
-or_cap: 5
-nes_cap: 5
-cluster_summary: 1
+# Scale differs by tool family: adjusted p-value cutoff (<=) for ORA_GSEApy,
+# preranked_GSEApy, GREAT and LOLA; NES score cutoff (>=) for pycisTarget and
+# RcisTarget (not a p-value).
+adjp_th_ORA_GSEApy: 0.05  # adjusted p-value cutoff (Adjusted_P_value)
+adjp_th_preranked_GSEApy: 0.05  # adjusted p-value cutoff (FDR_q_val)
+adjp_th_GREAT: 0.01  # adjusted p-value cutoff (p_adjust_hyper)
+adjp_th_LOLA: 0.01  # adjusted p-value cutoff (BH qValue)
+adjp_th_pycisTarget: 5  # NES score cutoff (NES >= 5); not a p-value
+adjp_th_RcisTarget: 5  # NES score cutoff (NES >= 5); not a p-value
+top_terms_n: 5  # top terms per feature set shown in summary plots
+adjp_cap: 4  # cap on -log10(adjusted p) in summary plots (p-value tools)
+or_cap: 5  # cap on |log2(odds ratio)| in summary plots (OR tools)
+nes_cap: 5  # cap on |NES| in summary plots (preranked GSEA)
+cluster_summary: 1  # 1 = cluster summary-plot rows/columns; 0 = off
