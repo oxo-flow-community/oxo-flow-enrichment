@@ -9,7 +9,7 @@ name = "oxo-flow-enrichment"
 version = "3.0.1"
 description = "Genomic region set and gene set enrichment analysis (LOLA, GREAT, pycisTarget, GSEApy ORA, GSEApy preranked) with plots and group summaries"
 author = "oxo-flow-community"
-min_version = "0.11.0"
+min_version = "0.38.0"  # tested with oxo-flow 0.38.0 (CI-pinned); report annotations need >= 0.17.0
 
 [config]
 # --- resources (upstream config/config.yaml: mem 32000 MB, threads 1) ---
@@ -42,7 +42,7 @@ path_to_motif_annotations = ""             # user-provided motif annotation tbl;
 # --- pycisTarget parameters (upstream pycistarget_parameters) ---
 pycistarget_fraction_overlap_w_cistarget_database = 0.4
 pycistarget_auc_threshold = 0.005
-pycistarget_nes_threshold = 3
+pycistarget_nes_threshold = 3        # actual pycisTarget motif-calling NES threshold (distinct from adjp_th_pycisTarget summary-plot cutoff)
 pycistarget_rank_threshold = 0.05
 pycistarget_annotation_version = "v10nr_clust"
 # pycisTarget's argparse defines --annotations_to_use with nargs="*", so it
@@ -64,18 +64,18 @@ rcistarget_motif_annot = ""             # user-provided motif-to-TF annotation t
 # token (values contain no commas)
 rcistarget_motifAnnot_highConfCat = "directAnnotation,inferredBy_Orthology"
 rcistarget_motifAnnot_lowConfCat = "inferredBy_MotifSimilarity,inferredBy_MotifSimilarity_n_Orthology"
-rcistarget_nesThreshold = 3
+rcistarget_nesThreshold = 3          # actual RcisTarget motif-calling NES threshold (distinct from adjp_th_RcisTarget summary-plot cutoff)
 rcistarget_aucMaxRank_factor = 0.05   # aucMaxRank = factor * ncol(motifRankings)
 rcistarget_geneErnMethod = "aprox"    # alternatively exact but more intense: "icistarget"
 rcistarget_geneErnMaxRank = 5000
 
 # --- GREAT parameters (upstream great_parameters) ---
-great_min_gene_set_size = 0
-great_mode = "basalPlusExt"
-great_basal_upstream = 5000
-great_basal_downstream = 1000
-great_extension = 1000000
-great_map_associated_regions = 1
+great_min_gene_set_size = 0          # minimum gene-set size; 0 = no minimum
+great_mode = "basalPlusExt"          # GREAT association mode (basalPlusExt extends the basal region)
+great_basal_upstream = 5000          # bp upstream of TSS included in the basal region
+great_basal_downstream = 1000        # bp downstream of TSS included in the basal region
+great_extension = 1000000            # bp maximum extension from the basal region (1 Mb)
+great_map_associated_regions = 1     # top significant GREAT terms annotated with regions/genes: 0 = none; -1 = all significant terms; n >= 1 = top n significant terms (default 1 = top term only); all terms can be slow/large and exceed Excel's 32,767-char cell limit
 
 # --- tool-specific column names (upstream column_names) ---
 cn_ORA_GSEApy_top_n = 25
@@ -115,20 +115,28 @@ cn_RcisTarget_effect_size = "NES"          # NES combines significance and effec
 cn_RcisTarget_overlap = "nEnrGenes"
 cn_RcisTarget_term = "description"          # motif name + highConfCat TFs
 
-# --- significance thresholds (upstream adjp_th) ---
-adjp_th_ORA_GSEApy = 0.05
-adjp_th_preranked_GSEApy = 0.05
-adjp_th_GREAT = 0.01
-adjp_th_LOLA = 0.01
-adjp_th_pycisTarget = 5
-adjp_th_RcisTarget = 5
+# --- summary-plot & GREAT annotation thresholds (upstream adjp_th) ---
+# These do NOT filter result CSVs. Scale differs by tool family:
+#   ORA_GSEApy / preranked_GSEApy / GREAT / LOLA: adjusted p-value cutoff;
+#     used for summary-plot stars and specificTerms selection; adjp_th_GREAT
+#     also selects significant GREAT terms for regions/annotated_genes
+#     annotation; a term is significant when adjusted_p <= threshold.
+#   pycisTarget / RcisTarget: NES score cutoff (NOT an adjusted p-value);
+#     used only by summary plots (stars/specificTerms) when NES >= threshold.
+#     Motif calling uses pycistarget_nes_threshold / rcistarget_nesThreshold (3).
+adjp_th_ORA_GSEApy = 0.05            # summary-plot adjusted p cutoff (Adjusted_P_value); does not filter CSV
+adjp_th_preranked_GSEApy = 0.05      # summary-plot adjusted p cutoff (FDR_q_val); does not filter CSV
+adjp_th_GREAT = 0.01                 # summary-plot adjusted p cutoff (p_adjust_hyper) + GREAT annotation selection; does not filter CSV
+adjp_th_LOLA = 0.01                  # summary-plot adjusted p cutoff (BH qValue); does not filter CSV
+adjp_th_pycisTarget = 5              # summary-plot NES cutoff (NES >= 5); not a p-value and not the motif-calling threshold
+adjp_th_RcisTarget = 5               # summary-plot NES cutoff (NES >= 5); not a p-value and not the motif-calling threshold
 
 # --- aggregate & summarize (upstream top_terms_n / adjp_cap / or_cap / nes_cap / cluster_summary) ---
-top_terms_n = 5
-adjp_cap = 4
-or_cap = 5
-nes_cap = 5
-cluster_summary = 1
+top_terms_n = 5                      # top terms per feature set shown in summary plots
+adjp_cap = 4                         # cap on -log10(adjusted p) in summary plots (ORA/preranked/GREAT/LOLA)
+or_cap = 5                           # cap on abs(log2(effect size)) in summary plots for ORA/LOLA odds ratios and GREAT fold_enrichment_hyper
+nes_cap = 5                          # cap on abs(NES) in summary plots (preranked GSEA; motif plots are not capped)
+cluster_summary = 1                  # 1 = cluster summary-plot feature-set columns; 0 leaves columns unclustered (term rows are always clustered when >1)
 
 [defaults]
 threads = 1

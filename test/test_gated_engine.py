@@ -4,6 +4,7 @@ branches, plus stub-tool execution of the rendered pycisTarget command.
 Runs when an oxo-flow binary is available (OXO env or PATH).
 """
 import json
+import importlib.util
 import os
 import re
 import shlex
@@ -495,6 +496,164 @@ def test_export_old_logic_mutation():
 
 
 
+def _load_check_static():
+    spec = importlib.util.spec_from_file_location(
+        "check_static", str(ROOT / "test" / "check_static.py"))
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def test_outputs_tree_matches_dry_run():
+    """Actual default dry-run outputs must be represented in README Outputs."""
+    oxo = oxo_bin()
+    if not oxo:
+        print("SKIP: oxo-flow binary unavailable; outputs tree test skipped")
+        return
+    p, data = dry_json(oxo, [])
+    check(p.returncode == 0, "outputs-tree dry-run failed: %s%s" % (p.stdout, p.stderr))
+    if data is None:
+        check(False, "outputs-tree dry-run did not return JSON")
+        return
+    mod = _load_check_static()
+    main_cfg = mod.parse_oxoflow_config(ROOT / "main.oxoflow")
+    result_prefix = main_cfg["result_path"].rstrip("/") + "/"
+    roots = set()
+    outside = []
+    for entry in plan_entries(data):
+        if "when condition false" in entry.get("reason", ""):
+            continue
+        for out in entry.get("outputs_expanded", []):
+            if out.startswith(result_prefix):
+                roots.add(out[len(result_prefix):].split("/")[0])
+            else:
+                outside.append(out)
+    expected = {"Bcell_open_regions", "Ery_open_regions", "Bcell_ranked",
+                "Ery_ranked", "all_regions", "ATAC", "RNA", "configs"}
+    check(expected.issubset(roots),
+          "default dry-run outputs missing expected result roots: %s" % sorted(expected - roots))
+    check(any(o.startswith("resources/Corces_CellTypes/enrichment_analysis/")
+              for o in outside),
+          "prepared GMTs should be emitted at working-directory resources/, got %r" % outside)
+    readme = (ROOT / "README.md").read_text(encoding="utf-8")
+    section = mod._markdown_section(readme, "### Outputs")
+    fences = mod._fenced_blocks(section)
+    check(bool(fences), "README Outputs tree block missing")
+    if fences:
+        tree = fences[0]
+        for root in sorted(roots):
+            check(re.search(r"^[├└]──\s+%s(?:/|\b)" % re.escape(root), tree, re.M) is not None,
+                  "README Outputs tree omits dry-run root %s/" % root)
+        check("resources/" not in tree,
+              "README Outputs tree places cwd-relative resources/ inside result_path")
+    problems = mod.output_tree_problems(readme)
+    check(not problems, "README Outputs tree guard failed: %s" % "; ".join(problems))
+
+
+LOG_PROBE_HEADER = '''[workflow]
+name = "log-location-probe"
+version = "0.1.0"
+description = "rule log location probe"
+
+[config]
+out_dir = "out"
+'''
+
+LOG_PROBE_OK = LOG_PROBE_HEADER + '''
+[[rules]]
+name = "ok_rule"
+description = "successful rule with declared log path"
+output = ["{config.out_dir}/ok.txt"]
+shell = "mkdir -p out && echo probe-stdout-detail && echo ok > out/ok.txt"
+log = "logs/rules/ok_rule.log"
+'''
+
+LOG_PROBE_FAIL = LOG_PROBE_HEADER + '''
+[[rules]]
+name = "fail_rule"
+description = "failing rule with declared log path"
+output = ["{config.out_dir}/fail.txt"]
+shell = "echo probe-stderr-detail >&2; exit 7"
+log = "logs/rules/fail_rule.log"
+'''
+
+
+def test_rule_log_location_docs():
+    """Probe v0.38.0 log behavior and keep README troubleshooting honest."""
+    oxo = oxo_bin()
+    if not oxo:
+        print("SKIP: oxo-flow binary unavailable; rule log location test skipped")
+        return
+    with tempfile.TemporaryDirectory() as td:
+        td = Path(td)
+        ok_dir = td / "ok"
+        ok_dir.mkdir()
+        (ok_dir / "main.oxoflow").write_text(LOG_PROBE_OK, encoding="utf-8")
+        ok_proc = subprocess.run(
+            [oxo, "run", "main.oxoflow", "--skip-env-setup"],
+            cwd=str(ok_dir), stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        check(ok_proc.returncode == 0,
+              "log probe ok_rule run failed: %s%s" % (ok_proc.stdout, ok_proc.stderr))
+        ok_ckpt_path = ok_dir / ".oxo-flow" / "checkpoint.json"
+        ok_ckpt = {}
+        if ok_ckpt_path.exists():
+            try:
+                ok_ckpt = json.loads(ok_ckpt_path.read_text(encoding="utf-8"))
+            except json.JSONDecodeError:
+                ok_ckpt = {}
+        ok_run = ok_ckpt.get("rule_runs", {}).get("ok_rule", {})
+        check(ok_run.get("status") == "success",
+              "checkpoint rule_runs.ok_rule should report success: %r" % ok_run)
+        check("probe-stdout-detail" in ok_run.get("stdout_tail", ""),
+              "checkpoint rule_runs.ok_rule.stdout_tail missing stdout: %r" % ok_run)
+
+        fail_dir = td / "fail"
+        fail_dir.mkdir()
+        (fail_dir / "main.oxoflow").write_text(LOG_PROBE_FAIL, encoding="utf-8")
+        proc = subprocess.run(
+            [oxo, "run", "main.oxoflow", "--skip-env-setup"],
+            cwd=str(fail_dir), stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        check(proc.returncode != 0,
+              "log probe workflow should exit nonzero because fail_rule fails")
+        checkpoint_path = fail_dir / ".oxo-flow" / "checkpoint.json"
+        check(checkpoint_path.exists(), "log probe did not write checkpoint.json")
+        checkpoint = {}
+        if checkpoint_path.exists():
+            try:
+                checkpoint = json.loads(checkpoint_path.read_text(encoding="utf-8"))
+            except json.JSONDecodeError:
+                checkpoint = {}
+        fail_run = checkpoint.get("rule_runs", {}).get("fail_rule", {})
+        check("probe-stderr-detail" in fail_run.get("stderr_tail", ""),
+              "checkpoint rule_runs.fail_rule.stderr_tail missing failing stderr: %r" % fail_run)
+        check("fail_rule" in checkpoint.get("failed_rules", []),
+              "checkpoint failed_rules missing fail_rule")
+        run_log = fail_dir / ".oxo-flow" / "logs" / "oxo-flow.log"
+        check(run_log.exists() and "probe-stderr-detail" in run_log.read_text(encoding="utf-8"),
+              "run log .oxo-flow/logs/oxo-flow.log missing failing stderr")
+        log_files = []
+        for probe_dir in (ok_dir, fail_dir):
+            logs_dir = probe_dir / "logs" / "rules"
+            if logs_dir.is_dir():
+                log_files.extend(sorted(logs_dir.glob("*.log")))
+        readme = (ROOT / "README.md").read_text(encoding="utf-8")
+        lower = readme.lower()
+        if not log_files:
+            check("not materialized" in lower,
+                  "README must say declared logs/rules files are not materialized by v0.38.0")
+            check(".oxo-flow/logs/oxo-flow.log" in lower and "stderr_tail" in lower,
+                  "README must direct troubleshooting to .oxo-flow/logs/oxo-flow.log and stderr_tail")
+            check(not re.search(r"rule logs are written under\s+`?logs/rules/", lower)
+                  and not re.search(r"rule log under\s+`?logs/rules/", lower),
+                  "README falsely claims per-rule logs under logs/rules/")
+        else:
+            check("not materialized" not in lower,
+                  "engine materialized rule logs (%r); README must be updated"
+                  % [x.name for x in log_files])
+            check("logs/rules/" in lower,
+                  "README must document materialized logs/rules/ files")
+
+
 def main():
     for t in (test_default_gates,
               test_partial_gates,
@@ -502,7 +661,9 @@ def main():
               test_rcistarget_branch,
               test_both_branches,
               test_export_effective_config_override,
-              test_export_old_logic_mutation):
+              test_export_old_logic_mutation,
+              test_outputs_tree_matches_dry_run,
+              test_rule_log_location_docs):
         t()
     if ERRORS:
         print("gated engine checks FAILED (%d issue(s))" % len(ERRORS))

@@ -13,6 +13,8 @@ library("data.table")
 # <results_all> <summary_plot_topTerms> <summary_plot_specificTerms>
 # <tool> <db> <group> <utils_path> <term_col> <adjp_col> <effect_col>
 # <top_n> <adjp_cap> <effect_cap> <adjp_th> <cluster_flag>
+# adjp_th is a summary-plot significance cutoff (stars + specificTerms
+# selection); it never filters the input aggregated CSV.
 
 # source utility functions
 # source("workflow/scripts/utils.R")
@@ -115,6 +117,7 @@ make_summary_plot <- function(type = "topTerms"){
         }
     } else if (type == "specificTerms"){
         # for each query, take significant terms that have the lowest average -log10(adj-p) across all other queries
+        # adjp_th selects significant terms for this summary plot only (the input CSV is never filtered)
         all_queries <- unique(results_all$name)
         for (query in all_queries){
             tmp_result <- results_all[results_all$name==query,]
@@ -160,7 +163,7 @@ make_summary_plot <- function(type = "topTerms"){
         stop("Unknown type: ", type)
     }
 
-    # make adjusted p-vale and effect-size (odds-ratio or normalized enrichment scores) dataframes
+    # make adjusted p-value and effect-size (odds ratio, fold enrichment, or normalized enrichment score) dataframes
     adjp_df <- reshape2::dcast(results_all, as.formula(paste(term_col, "~ name")), value.var = adjp_col)
     rownames(adjp_df) <- adjp_df[[term_col]]
     adjp_df[[term_col]] <- NULL
@@ -180,6 +183,7 @@ make_summary_plot <- function(type = "topTerms"){
     adjp_df[is.na(adjp_df)] <- if (tool=="pycisTarget" | tool=="RcisTarget") 0 else 1
 
     # make stat. sign. annotation for effect-size plot later
+    # adjp_th marks stars/significant terms in the plot only; no rows are dropped from the CSV
     adjp_annot <- adjp_df
     if(tool=="pycisTarget" | tool=="RcisTarget"){
         adjp_annot[adjp_df >= adjp_th] <- "*"
@@ -189,14 +193,15 @@ make_summary_plot <- function(type = "topTerms"){
         adjp_annot[adjp_df > adjp_th] <- ""
     }
 
-    # log2 transform odds ratios
+    # log2 transform ratio/fold effect sizes (ORA/LOLA odds ratios and GREAT fold enrichment)
     if (tool!="preranked_GSEApy" & tool!="pycisTarget" & tool!="RcisTarget"){
         effect_df <- log2(effect_df)
     }
 
     # transform and cap adjp and effect size
     if(tool!="pycisTarget" & tool!="RcisTarget"){
-        # cap effect_df for plotting depending on tool  abs(log2(or)) < or_cap OR abs(NES) < nes_cap
+        # cap effect_df for plotting: abs(log2(effect)) < or_cap for ORA/GREAT/LOLA
+        # (odds ratios or fold enrichment), or abs(NES) < nes_cap for preranked GSEA
         effect_df[effect_df > effect_cap] <- effect_cap
         effect_df[effect_df < -effect_cap] <- -effect_cap
 
@@ -205,7 +210,7 @@ make_summary_plot <- function(type = "topTerms"){
         adjp_df[adjp_df > adjp_cap] <- adjp_cap
     }
 
-    # perform hierarchical clustering on the effect-sizes (NES or log2 odds ratios) of the terms and reorder dataframe
+    # always hierarchically cluster/reorder term rows when >1 term (NES or log2 effect size)
     if (nrow(effect_df)>1){
         hc_rows <- hclust(dist(effect_df))
         hc_row_names <- rownames(effect_df)[hc_rows$order]
@@ -214,6 +219,7 @@ make_summary_plot <- function(type = "topTerms"){
         hc_row_names <- rownames(effect_df)
     }
 
+    # cluster feature-set columns only when configured (cluster_summary) and >1 column
     if (ncol(effect_df)>1 & cluster_flag){
         hc_cols <- hclust(dist(t(effect_df)))
         hc_col_names <- colnames(effect_df)[hc_cols$order]
