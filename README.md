@@ -36,7 +36,7 @@ via `oxo-flow report --versions-yml`).
 | Goal | Config-only? | What to do |
 |---|---|---|
 | Same two groups (`ATAC`/`RNA`) and same three database slots (`Azimuth_2023`, `Reactome`, `LOLACore`) | **Yes** | Replace paths and feature-set names in `[config]` (`region_beds`, `region_sets`, `all_region_sets`, `background_name`, `rnk_dir`, `rnk_sets`, `db_*`, `lola_db_LOLACore`); mirror every change in `config/config.yaml`; update `config/annotation.csv` for the exported record. See [Adapting to your own data](#adapting-to-your-own-data-static-blocks). |
-| Different feature-set group name or additional group | **No** | Copy the group's `aggregate_*` and `visualize_*` blocks in `modules/aggregate.oxoflow` and `modules/visualize.oxoflow` and edit their rule names/paths/CLI args/report captions; add the feature sets to `config.region_sets` / `config.rnk_sets`. |
+| Different feature-set group name or additional group | **No** | Copy the group's `aggregate_*` and `visualize_*` blocks in `modules/aggregate.oxoflow` and `modules/visualize.oxoflow` and edit their rule names/paths/CLI args/report captions; add the feature sets to `config.region_sets` / `config.rnk_sets` — and every new **region** set also to `config.all_region_sets` (it drives the GREAT region-gene-association fan-out that downstream ORA/preranked rules consume). |
 | Additional database or different database label | **No** | Add database config keys and copy the per-database rule blocks in `modules/*.oxoflow` (see the recipe under [Adapting to your own data](#adapting-to-your-own-data-static-blocks)). |
 | Optional pycisTarget or RcisTarget motif analysis | **Yes** (existing slot) | Point `pycistarget_db` + `path_to_motif_annotations`, or the `rcistarget_*` keys, at your database files; see [Requirements](#3-requirements). |
 
@@ -181,7 +181,8 @@ Key defaults and units (the full annotated list is the `[config]` block in
 | Key(s) | Default | Unit / scale / effect |
 |---|---|---|
 | `result_path` | `test/results/enrichment_analysis` | Output root. Change this for real analyses; the demo default sits inside `test/`. |
-| `project_name`, `genome`, `species` | `Corces_CellTypes`, `hg38`, `homo_sapiens` | Project label, genome assembly and species used by GREAT/LOLA and exports. |
+| `project_name` | `Corces_CellTypes` | Names the prepared-database paths `resources/<project_name>/enrichment_analysis/...` and the exported `configs/<project_name>_config.yaml` / `<project_name>_annot.csv` files. |
+| `genome`, `species` | `hg38`, `homo_sapiens` | Genome assembly passed to the GREAT and LOLA R scripts; `species` is passed to the motif-enrichment CLI (`--species`) and the export template (upstream derived species from the genome; ported as its own key). |
 | `annotation` | `config/annotation.csv` | Exported documentation copy only; not read to build the DAG. |
 | `region_beds`, `region_sets`, `all_region_sets`, `background_name` | `test/data/CorcesATAC`; `Bcell_open_regions`, `Ery_open_regions`; + `all_regions`; `all_regions` | Region BEDs: `{region_set}.bed` and `{background_name}.bed` in `region_beds`. |
 | `rnk_dir`, `rnk_sets` | `test/data/CorcesRNA`; `Bcell_ranked`, `Ery_ranked` | Ranked gene CSVs: `{gene_set}.csv` (columns `gene`, `score`). |
@@ -255,10 +256,11 @@ marker beside a header-only/zero-byte output (see Deviations from upstream).
 Rule blocks declare per-rule `log = "logs/rules/...log"` paths, but on the
 pinned oxo-flow 0.38.0 local engine those files are not materialized (an
 empty `logs/rules/` directory may be created). The engine run log is
-`.oxo-flow/logs/oxo-flow.log` (it includes rule stderr shown during the run);
-per-rule `stderr_tail` / `stdout_tail` are stored in
-`.oxo-flow/checkpoint.json` under `rule_runs.<rule>` (failed rules are also
-listed in `failed_rules`).
+`.oxo-flow/logs/oxo-flow.log` (rule stderr appears there for failed rules;
+a successful rule's stderr is not written to the local run log — its tail
+lives only in the checkpoint); per-rule `stderr_tail` / `stdout_tail` are
+stored in `.oxo-flow/checkpoint.json` under `rule_runs.<rule>` (failed
+rules are also listed in `failed_rules`).
 
 Optional branches add only their own subdirectories when enabled:
 
@@ -341,7 +343,12 @@ Use this checklist to avoid silent no-ops when changing data.
   `modules/visualize.oxoflow`, replacing the rule-name suffix, output
   directory/filenames, group CLI argument and `report` captions with the new
   group name; add the group's feature sets to `config.region_sets` /
-  `config.rnk_sets` (with several groups at once, give each aggregate block
+  `config.rnk_sets`, and every new **region** set also to
+  `config.all_region_sets`: the `region_gene_association_GREAT` scatter
+  expands over `all_region_sets` (not `region_sets`), and the ORA/preranked
+  rules read `<region_set>/GREAT/genes.txt`, so a region set missing from
+  `all_region_sets` is never produced and the run fails on the missing
+  input (with several groups at once, give each aggregate block
   its own per-group list/config pattern — currently every aggregate block
   expands over the full `region_sets`/`rnk_sets`). Add the BED/CSV files and
   update `config/annotation.csv` and `config/config.yaml`.
