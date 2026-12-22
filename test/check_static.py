@@ -153,6 +153,438 @@ def check_config_mirror():
     return main_cfg
 
 
+def split_markdown_row(line):
+    """Split a GFM table row on unescaped pipes (code spans do not shield pipes)."""
+    s = line.strip()
+    if s.startswith("|"):
+        s = s[1:]
+    if s.endswith("|") and not s.endswith("\\|"):
+        s = s[:-1]
+    return [c.strip() for c in re.split(r"(?<!\\)\|", s)]
+
+
+def _is_markdown_separator(line):
+    if "|" not in line:
+        return False
+    cells = split_markdown_row(line)
+    return bool(cells) and all(re.match(r"^:?-{3,}:?$", c) for c in cells)
+
+
+def markdown_table_errors(md_text, label):
+    """Return GFM pipe-table cell-count errors, ignoring fenced code blocks."""
+    lines = md_text.splitlines()
+    errors = []
+    i = 0
+    in_fence = False
+    while i < len(lines):
+        stripped = lines[i].lstrip()
+        if stripped.startswith("```") or stripped.startswith("~~~"):
+            in_fence = not in_fence
+            i += 1
+            continue
+        if in_fence:
+            i += 1
+            continue
+        if i + 1 < len(lines) and "|" in lines[i] and _is_markdown_separator(lines[i + 1]):
+            ncols = len(split_markdown_row(lines[i]))
+            sep_cells = split_markdown_row(lines[i + 1])
+            if len(sep_cells) != ncols:
+                errors.append("%s:%d: table separator has %d cells but header has %d"
+                              % (label, i + 2, len(sep_cells), ncols))
+            j = i + 2
+            while j < len(lines):
+                row = lines[j]
+                if (not row.strip() or "|" not in row
+                        or row.lstrip().startswith("```")
+                        or row.lstrip().startswith("~~~")):
+                    break
+                cells = split_markdown_row(row)
+                if len(cells) != ncols:
+                    errors.append("%s:%d: table row has %d cells but header has %d"
+                                  % (label, j + 1, len(cells), ncols))
+                j += 1
+            i = j
+        else:
+            i += 1
+    return errors
+
+
+def _markdown_section(md_text, heading):
+    """Return body lines below a Markdown heading up to the next same/higher heading."""
+    lines = md_text.splitlines()
+    level = len(heading) - len(heading.lstrip("#"))
+    start = None
+    for i, line in enumerate(lines):
+        if line.strip().lower() == heading.strip().lower():
+            start = i + 1
+            break
+    if start is None:
+        return ""
+    end = len(lines)
+    for j in range(start, len(lines)):
+        m = re.match(r"^(#{1,%d})\s+" % level, lines[j])
+        if m:
+            end = j
+            break
+    return "\n".join(lines[start:end])
+
+
+def _config_table_rows(md_text):
+    section = _markdown_section(md_text, "### Configuration")
+    rows = []
+    for line in section.splitlines():
+        if line.lstrip().startswith("|") and not _is_markdown_separator(line):
+            cells = split_markdown_row(line)
+            if len(cells) >= 2 and not cells[0].lower().startswith("key"):
+                rows.append(cells)
+    return rows
+
+
+def _config_row(md_text, key):
+    token = "`%s`" % key
+    for cells in _config_table_rows(md_text):
+        if token in cells[0]:
+            return cells
+    return None
+
+
+def _inline_config_comment(config_text, key):
+    patterns = (
+        r"(?m)^\s*%s\s*=\s*.*?#\s*(.*)$" % re.escape(key),
+        r"(?m)^%s\s*:\s*.*?#\s*(.*)$" % re.escape(key),
+    )
+    for pattern in patterns:
+        m = re.search(pattern, config_text)
+        if m:
+            return m.group(1)
+    return ""
+
+
+def _comment_context(config_text, needle, before=14, after=2):
+    lines = config_text.splitlines()
+    for i, line in enumerate(lines):
+        if needle in line:
+            return "\n".join(lines[max(0, i - before):min(len(lines), i + after + 1)])
+    return ""
+
+
+def _fenced_blocks(section_text):
+    return re.findall(r"```[^\n]*\n(.*?)```", section_text, re.S)
+
+
+def output_tree_problems(readme):
+    """Verify the README Outputs tree matches default dry-run/debug outputs."""
+    problems = []
+    section = _markdown_section(readme, "### Outputs")
+    if not section:
+        return ["README Outputs section missing"]
+    fences = _fenced_blocks(section)
+    if not fences:
+        return ["README Outputs section has no fenced result tree"]
+    tree = fences[0]
+    for root in ("Bcell_open_regions", "Ery_open_regions", "Bcell_ranked",
+                 "Ery_ranked", "all_regions", "ATAC", "RNA", "configs"):
+        if not re.search(r"^[├└]──\s+%s(?:/|\b)" % re.escape(root), tree, re.M):
+            problems.append("Outputs tree missing top-level %s/" % root)
+    for sub in ("Bcell_ranked/preranked_GSEApy/", "Ery_ranked/preranked_GSEApy/"):
+        if sub not in tree:
+            problems.append("Outputs tree missing default preranked outputs %s" % sub)
+    if "resources/" in tree:
+        problems.append("Outputs tree incorrectly places cwd-relative resources/ inside result_path tree")
+    if not any("resources/Corces_CellTypes/enrichment_analysis/" in f for f in fences[1:]):
+        problems.append("Outputs section needs a separate working-directory resources GMT block")
+    lower = section.lower()
+    if "working-directory root" not in lower or "outside" not in lower:
+        problems.append("Outputs section must document resources GMTs at cwd root outside result_path")
+    return problems
+
+
+def readme_usability_problems(readme):
+    """Semantic documentation guards for config semantics, logs, thresholds, outputs."""
+    problems = []
+
+    # F2: great_map_associated_regions is top-N significant terms, not per-region mapping.
+    row = _config_row(readme, "great_map_associated_regions")
+    if row is None:
+        problems.append("great_map_associated_regions config row missing")
+    else:
+        cell = " ".join(row).lower()
+        if not ("0" in cell and "none" in cell):
+            problems.append("great_map_associated_regions must document 0 = none")
+        if not ("-1" in cell and "all" in cell and "significant" in cell):
+            problems.append("great_map_associated_regions must document -1 = all significant terms")
+        if not ("top" in cell and "significant" in cell):
+            problems.append("great_map_associated_regions must document n = top n significant terms")
+        if "each region" in cell or "maps each region" in cell:
+            problems.append("great_map_associated_regions still claims each region is mapped")
+        if not ("excel" in cell and ("32,767" in cell or "32767" in cell)):
+            problems.append("great_map_associated_regions must warn about Excel 32,767-char cell limit")
+        if not ("slow" in cell or "large" in cell):
+            problems.append("great_map_associated_regions must warn about slow/large annotation output")
+
+    # F3: cluster_summary gates columns only; rows are always clustered.
+    row = _config_row(readme, "cluster_summary")
+    if row is None:
+        problems.append("cluster_summary config row missing")
+    else:
+        cell = " ".join(row).lower()
+        if "rows" not in cell or "always" not in cell or "cluster" not in cell:
+            problems.append("cluster_summary must document that term rows are always clustered when >1")
+        if "columns" not in cell or "0" not in cell or not ("disable" in cell or "unclustered" in cell):
+            problems.append("cluster_summary must document 0 disables column clustering only")
+        if "rows/columns" in cell or "row/column" in cell or "0 = off" in cell:
+            problems.append("cluster_summary retains the false rows/columns (0 = off) wording")
+
+    # F4: or_cap also caps GREAT fold enrichment (log2 scale).
+    row = _config_row(readme, "or_cap")
+    if row is None:
+        problems.append("or_cap/adjp_cap/nes_cap config row missing")
+    else:
+        cell = " ".join(row).lower()
+        if "great" not in cell or "fold" not in cell:
+            problems.append("or_cap must document that it applies to GREAT fold enrichment")
+        if "log2" not in cell:
+            problems.append("or_cap must document the log2 effect-size scale")
+        if "odds ratio" not in cell:
+            problems.append("or_cap must retain ORA/LOLA odds-ratio documentation")
+        if "or tools" in cell:
+            problems.append("or_cap retains the odds-ratio-only 'OR tools' wording")
+
+    # F5: rule logs are not materialized under logs/rules on pinned v0.38.0.
+    lower = readme.lower()
+    for pattern in (r"rule logs are written under\s+`?logs/rules/",
+                    r"rule log under\s+`?logs/rules/"):
+        if re.search(pattern, lower):
+            problems.append("README claims rule logs are written under logs/rules/")
+    for token in (".oxo-flow/logs/oxo-flow.log", "stderr_tail",
+                  "checkpoint.json", "logs/rules"):
+        if token not in lower:
+            problems.append("README troubleshooting must document actual log location token %r" % token)
+    if "not materialized" not in lower:
+        problems.append("README must say declared logs/rules files are not materialized")
+
+    # F6: Outputs tree includes per-gene-set preranked outputs and cwd-relative resources.
+    problems.extend(output_tree_problems(readme))
+
+    # F7: adjp_th_* are summary-plot / GREAT annotation cutoffs, not CSV filters.
+    for key, label, extra in (
+            ("adjp_th_ORA_GSEApy", "ORA/preranked adjp_th", ()),
+            ("adjp_th_GREAT", "GREAT/LOLA adjp_th", ("great", "annotation")),
+            ("adjp_th_pycisTarget", "motif adjp_th", ("pycistarget_nes_threshold",
+                                                       "rcistarget_nesthreshold"))):
+        row = _config_row(readme, key)
+        if row is None:
+            problems.append("%s config row missing" % label)
+            continue
+        cell = " ".join(row).lower()
+        if "summary-plot" not in cell:
+            problems.append("%s must be labelled summary-plot only" % label)
+        if not ("not filtered" in cell or "do not filter" in cell):
+            problems.append("%s must state that result CSVs are not filtered" % label)
+        if "stars" not in cell or "specificterms" not in cell:
+            problems.append("%s must say it controls summary-plot stars/specificTerms" % label)
+        for token in extra:
+            if token not in cell:
+                problems.append("%s must mention %r" % (label, token))
+        if label == "motif adjp_th" and not ("3" in cell and "5" in cell):
+            problems.append("motif adjp_th row must distinguish summary-plot 5 from tool threshold 3")
+    section = _markdown_section(readme, "### Configuration").lower()
+    if "threshold scope" not in section:
+        problems.append("README Configuration section missing threshold-scope note")
+    for token in ("pycistarget_nes_threshold", "rcistarget_nesthreshold",
+                  "do not filter", "summary-plot"):
+        if token not in section:
+            problems.append("README threshold-scope note missing %r" % token)
+    return problems
+
+
+def config_comment_problems(main_text, config_text):
+    """Verify the inline comments in main.oxoflow and config/config.yaml match scripts."""
+    problems = []
+    for label, text in (("main.oxoflow", main_text), ("config/config.yaml", config_text)):
+        lower = text.lower()
+        great = _inline_config_comment(text, "great_map_associated_regions").lower()
+        if not ("0 = none" in great and "-1 = all significant" in great
+                and "top" in great and "significant" in great):
+            problems.append("%s great_map_associated_regions comment lacks 0/-1/top-n semantics" % label)
+        if "excel" not in great or not ("32,767" in great or "32767" in great):
+            problems.append("%s great_map_associated_regions comment lacks Excel cell-limit caveat" % label)
+        if "map each region" in great:
+            problems.append("%s great_map_associated_regions comment still maps each region" % label)
+        cluster = _inline_config_comment(text, "cluster_summary").lower()
+        if "rows are always clustered" not in cluster or "columns" not in cluster:
+            problems.append("%s cluster_summary comment must say rows always clustered, columns gated" % label)
+        if "rows/columns" in cluster or "0 = off" in cluster:
+            problems.append("%s cluster_summary comment retains rows/columns (0 = off)" % label)
+        orcap = _inline_config_comment(text, "or_cap").lower()
+        if not ("great" in orcap and "fold" in orcap and "log2" in orcap and "odds ratio" in orcap):
+            problems.append("%s or_cap comment must cover GREAT fold enrichment and ORA/LOLA odds ratios" % label)
+        if "or tools" in orcap:
+            problems.append("%s or_cap comment retains odds-ratio-only 'OR tools'" % label)
+        ctx = _comment_context(text, "adjp_th_ORA_GSEApy").lower()
+        if "summary-plot" not in ctx or "do not filter" not in ctx:
+            problems.append("%s adjp_th comment block must say summary-plot only / does not filter CSVs" % label)
+        for token in ("pycistarget_nes_threshold", "rcistarget_nesthreshold"):
+            if token not in ctx:
+                problems.append("%s adjp_th comment block must name tool threshold %s" % (label, token))
+    return problems
+
+
+def script_semantics_problems(main_cfg):
+    """Tie documentation guards to the actual R/module script behavior."""
+    problems = []
+    overview = text("scripts/overview_plot.R")
+    great = text("scripts/region_enrichment_analysis_GREAT.R")
+    motif = text("modules/motif_enrichment.oxoflow")
+    visualize = text("modules/visualize.oxoflow")
+    ov = re.sub(r"\s+", " ", overview)
+    gl = re.sub(r"\s+", " ", great)
+
+    # F2 script behavior: 0 none, -1 all significant, n top-n significant terms.
+    for token in ("map_associated_regions != 0", "map_associated_regions == -1",
+                  "map_associated_regions > 0", "<= adjp_th",
+                  "needs_annotation[significant] <- TRUE"):
+        if token not in gl:
+            problems.append("GREAT mapping semantics changed (missing %r)" % token)
+    if "maps each region" in gl or "map each region" in gl:
+        problems.append("GREAT script comment still claims each region mapping")
+
+    # F3 script behavior: rows always clustered, columns gated by cluster_flag.
+    if "if (nrow(effect_df)>1){ hc_rows <- hclust(dist(effect_df))" not in ov:
+        problems.append("overview_plot.R no longer always clusters term rows when >1")
+    if "if (ncol(effect_df)>1 & cluster_flag){ hc_cols <- hclust(dist(t(effect_df)))" not in ov:
+        problems.append("overview_plot.R expected column clustering gated by cluster_flag")
+    if "plot_df$terms <- factor(plot_df$terms,levels=hc_row_names)" not in ov:
+        problems.append("overview_plot.R expected row factor ordering by hclust order")
+    if "if (cluster_flag){ plot_df$feature_set <- factor(plot_df$feature_set, levels=hc_col_names)" not in ov:
+        problems.append("overview_plot.R expected feature_set ordering gated by cluster_flag")
+
+    # F4 script behavior: or_cap/log2 apply to GREAT fold enrichment.
+    if 'if (tool!="preranked_GSEApy" & tool!="pycisTarget" & tool!="RcisTarget"){ effect_df <- log2(effect_df) }' not in ov:
+        problems.append("overview_plot.R log2 effect transform condition changed")
+    if ('if(tool!="pycisTarget" & tool!="RcisTarget"){' not in ov
+            or "effect_df[effect_df > effect_cap] <- effect_cap" not in ov):
+        problems.append("overview_plot.R effect cap condition changed")
+    if 'paste0("log2(",effect_col,")")' not in overview:
+        problems.append("overview_plot.R GREAT fill label no longer uses log2(effect_col)")
+    if main_cfg.get("cn_GREAT_effect_size") != "fold_enrichment_hyper":
+        problems.append("cn_GREAT_effect_size must stay fold_enrichment_hyper")
+    great_cap_lines = [l for l in visualize.splitlines()
+                       if "overview_plot.R" in l and " GREAT " in l and "{config.or_cap}" in l]
+    if len(great_cap_lines) < 2:
+        problems.append("visualize GREAT blocks must pass config.or_cap")
+
+    # F5 script/module behavior: log paths are declared under logs/rules/.
+    if 'log = "logs/rules/' not in text("modules/export.oxoflow"):
+        problems.append("export rule log declarations changed unexpectedly")
+
+    # F7 script behavior: adjp_th only in summary plots and GREAT annotation;
+    # motif tool thresholds are separate.
+    allowed_adjp = {"overview_plot.R", "region_enrichment_analysis_GREAT.R"}
+    for p in sorted((ROOT / "scripts").glob("*")):
+        if not p.is_file() or p.suffix not in (".R", ".py"):
+            continue
+        if p.name in allowed_adjp or p.name == "check_static.py":
+            continue
+        if "adjp_th" in p.read_text(encoding="utf-8", errors="ignore"):
+            problems.append("producer script %s unexpectedly consumes adjp_th" % p.name)
+    top_block = re.search(r'if \(type == "topTerms"\)\{(.*?)\} else if \(type == "specificTerms"\)',
+                          overview, re.S)
+    if not top_block or "adjp_th" in top_block.group(1):
+        problems.append("overview_plot.R topTerms selection must not be governed by adjp_th")
+    m_spec = re.search(r'else if \(type == "specificTerms"\)\{(.*?)\} else \{', overview, re.S)
+    if not m_spec or "adjp_th" not in m_spec.group(1):
+        problems.append("overview_plot.R specificTerms selection should use adjp_th")
+    if "--nes_threshold {config.pycistarget_nes_threshold}" not in motif:
+        problems.append("pycisTarget tool must use pycistarget_nes_threshold")
+    if "{config.rcistarget_nesThreshold}" not in motif:
+        problems.append("RcisTarget tool must use rcistarget_nesThreshold")
+    for key, expected in (("pycistarget_nes_threshold", 3),
+                          ("rcistarget_nesThreshold", 3),
+                          ("adjp_th_pycisTarget", 5),
+                          ("adjp_th_RcisTarget", 5)):
+        if main_cfg.get(key) != expected:
+            problems.append("threshold %s expected %r, got %r"
+                            % (key, expected, main_cfg.get(key)))
+    return problems
+
+
+def check_markdown_tables():
+    docs = sorted(ROOT.glob("*.md"))
+    if (ROOT / "docs").is_dir():
+        docs += sorted((ROOT / "docs").rglob("*.md"))
+    check(bool(docs), "no Markdown docs found for table validation")
+    for p in docs:
+        for problem in markdown_table_errors(p.read_text(encoding="utf-8"), p.name):
+            err(problem)
+    broken = "| h1 | h2 | h3 |\n|---|---|---|\n| a | b | `|x|` |\n"
+    check(bool(markdown_table_errors(broken, "mutation-broken.md")),
+          "mutation: unescaped pipe inside code span not caught in Markdown table")
+    escaped = "| h1 | h2 | h3 |\n|---|---|---|\n| a | b | `\\|x\\|` |\n"
+    check(not markdown_table_errors(escaped, "mutation-escaped.md"),
+          "valid escaped-pipe Markdown table falsely flagged")
+
+
+def check_usability_docs(main_cfg):
+    readme = text("README.md")
+    main_text = text("main.oxoflow")
+    config_text = text("config/config.yaml")
+    problems = (readme_usability_problems(readme)
+                + config_comment_problems(main_text, config_text)
+                + script_semantics_problems(main_cfg))
+    for p in problems:
+        err(p)
+
+    # Mutation self-tests: the old false claims must be rejected.
+    old_rows = (
+        ("great_map_associated_regions", "| `great_map_associated_regions` | `1` | `1` maps each region to associated genes. |"),
+        ("cluster_summary", "| `top_terms_n`, `cluster_summary` | `5`, `1` | Top terms per feature set; `1` clusters summary-plot rows/columns (`0` = off). |"),
+        ("or_cap", "| `adjp_cap`, `or_cap`, `nes_cap` | `4`, `5`, `5` | Summary-plot caps: `-log10(adjusted p)`, `|log2(odds ratio)|`, and `|NES|`. |"),
+        ("adjp_th_ORA_GSEApy", "| `adjp_th_ORA_GSEApy`, `adjp_th_preranked_GSEApy` | `0.05`, `0.05` | **Adjusted p-value** cutoff; significant when `adjusted_p <= threshold`. |"),
+    )
+    for key, old_row in old_rows:
+        mutated = None
+        for i, line in enumerate(readme.splitlines()):
+            if line.startswith("|") and ("`%s`" % key) in line:
+                lines = readme.splitlines()
+                lines[i] = old_row
+                mutated = "\n".join(lines) + "\n"
+                break
+        check(mutated is not None, "mutation setup: %s README row not found" % key)
+        if mutated is not None:
+            check(bool(readme_usability_problems(mutated)),
+                  "mutation: old %s semantics not caught" % key)
+
+    old_log = readme.replace("those files are not materialized",
+                             "Rule logs are written under `logs/rules/`")
+    check(old_log != readme, "mutation setup: log sentence not found")
+    if old_log != readme:
+        check(bool(readme_usability_problems(old_log)),
+              "mutation: false logs/rules claim not caught")
+
+    no_ranked = readme.replace("├── Bcell_ranked/preranked_GSEApy/\n", "")
+    check(no_ranked != readme, "mutation setup: Bcell_ranked tree line not found")
+    if no_ranked != readme:
+        check(bool(output_tree_problems(no_ranked)),
+              "mutation: omitted per-gene-set preranked tree not caught")
+
+    resource_in_tree = readme.replace(
+        "└── configs/\n",
+        "resources/Corces_CellTypes/enrichment_analysis/{Azimuth_2023,Reactome}.gmt\n└── configs/\n")
+    check(resource_in_tree != readme, "mutation setup: configs tree line not found")
+    if resource_in_tree != readme:
+        check(bool(output_tree_problems(resource_in_tree)),
+              "mutation: resources inside result tree not caught")
+
+    bad_main = main_text.replace(
+        "0 = none; -1 = all significant terms; n >= 1 = top n significant terms",
+        "1 = map each region to its associated genes")
+    check(bad_main != main_text, "mutation setup: main.oxoflow great mapping comment not found")
+    if bad_main != main_text:
+        check(bool(config_comment_problems(bad_main, config_text)),
+              "mutation: old main.oxoflow great mapping comment not caught")
+
+
 MOTIF_BRANCHES = (("pycisTarget", "pycistarget"), ("RcisTarget", "rcistarget"))
 
 _AUX_WORDS = (
@@ -1004,6 +1436,8 @@ def check_envs():
 def main():
     main_cfg = check_config_mirror()
     check_docs(main_cfg)
+    check_markdown_tables()
+    check_usability_docs(main_cfg)
     check_fixtures()
     check_fail_closed()
     check_audit_regressions(main_cfg)

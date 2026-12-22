@@ -147,7 +147,7 @@ cisTarget <- function(geneSets, motifRankings, motifAnnot, motifAnnot_highConfCa
 '''
 
 DATA_TABLE_STUB_R = r'''
-fwrite <- function(x, file, ...) utils::write.csv(x, file, row.names = FALSE, quote = FALSE)
+fwrite <- function(x, file, ...) utils::write.csv(x, file, row.names = FALSE, quote = TRUE)
 '''
 
 
@@ -714,15 +714,39 @@ def test_enrichment_plot_script_branches():
 GREAT_STUB_R = r'''
 read_gmt <- function(...) list(Path = c("GENE1"))
 great <- function(...) list(stub = TRUE)
-getEnrichmentTable <- function(...) data.frame(
-  id = character(0), description = character(0),
-  p_value_hyper = numeric(0), p_adjust_hyper = numeric(0),
-  fold_enrichment_hyper = numeric(0), observed_region_hits = integer(0),
-  stringsAsFactors = FALSE)
-getRegionGeneAssociations <- function(...) stop("stub getRegionGeneAssociations should not be called")
+getEnrichmentTable <- function(...) {
+  if (identical(Sys.getenv("STUB_GREAT_MODE"), "nonempty")) {
+    return(data.frame(
+      id = c("T1", "T2", "T3", "T4"),
+      description = c("desc1", "desc2", "desc3", "desc4"),
+      p_value_hyper = c(1e-4, 2e-4, 0.3, 4e-4),
+      p_adjust_hyper = c(0.001, 0.005, 0.2, 0.002),
+      fold_enrichment_hyper = c(1.5, 2, 3, 4),
+      observed_region_hits = c(3L, 2L, 1L, 4L),
+      stringsAsFactors = FALSE))
+  }
+  data.frame(
+    id = character(0), description = character(0),
+    p_value_hyper = numeric(0), p_adjust_hyper = numeric(0),
+    fold_enrichment_hyper = numeric(0), observed_region_hits = integer(0),
+    stringsAsFactors = FALSE)
+}
+getRegionGeneAssociations <- function(res, term_id) {
+  log <- Sys.getenv("STUB_GREAT_LOG")
+  if (nzchar(log)) cat(term_id, "\n", file = log, append = TRUE)
+  data.frame(
+    seqnames = "chr1", start = 101L, end = 200L,
+    annotated_genes = I(list(c("G1", "G2"))),
+    stringsAsFactors = FALSE)
+}
 '''
 RTracklayer_STUB_R = r'''
 import <- function(...) list()
+'''
+GENOMICRANGES_STUB_R = r'''
+seqnames <- function(x) as.character(x$seqnames)
+start <- function(x) as.integer(x$start)
+end <- function(x) as.integer(x$end)
 '''
 
 
@@ -738,7 +762,8 @@ def test_great_script_branches():
         install_stub_package(td, lib, "rGREAT",
                              ["read_gmt", "great", "getEnrichmentTable",
                               "getRegionGeneAssociations"], GREAT_STUB_R)
-        install_stub_package(td, lib, "GenomicRanges", [], "")
+        install_stub_package(td, lib, "GenomicRanges",
+                             ["seqnames", "start", "end"], GENOMICRANGES_STUB_R)
         install_stub_package(td, lib, "rtracklayer", ["import"], RTracklayer_STUB_R)
         install_stub_package(td, lib, "data.table", ["fwrite"], DATA_TABLE_STUB_R)
         empty = td / "empty.bed"
@@ -771,6 +796,51 @@ def test_great_script_branches():
               and "p_adjust_hyper" in zero_text and marker(zero_out).exists(),
               "GREAT zero-row result was not published as marked header-only CSV: %s%s" % (
                   p_zero.stdout, p_zero.stderr))
+
+        # great_map_associated_regions: 0 none, -1 all significant terms,
+        # n >= 1 top n significant terms (default 1 = top term only).
+        expected_by_map = {
+            "0": [],
+            "-1": ["T1", "T2", "T4"],
+            "1": ["T1"],
+            "2": ["T1", "T4"],
+        }
+        for map_value, expected_terms in expected_by_map.items():
+            out = td / ("great_map_%s.csv" % map_value.replace("-", "neg"))
+            log = td / ("great_map_%s.log" % map_value.replace("-", "neg"))
+            if log.exists():
+                log.unlink()
+            p_map = run(
+                [rscript, great_script, str(nonempty), str(nonempty), str(db),
+                 str(out), "hg38", "1", "0", "basalPlusExt", "5000", "1000",
+                 "1000000", map_value, "p_adjust_hyper", "0.01"],
+                env=r_env(lib, {"STUB_GREAT_MODE": "nonempty",
+                                "STUB_GREAT_LOG": str(log)}))
+            check(p_map.returncode == 0 and out.exists() and out.stat().st_size > 0,
+                  "GREAT map=%s nonempty run failed: %s%s" % (
+                      map_value, p_map.stdout, p_map.stderr))
+            calls = log.read_text(encoding="utf-8").split() if log.exists() else []
+            check(calls == expected_terms,
+                  "GREAT map=%s getRegionGeneAssociations calls %r, expected %r" % (
+                      map_value, calls, expected_terms))
+            if out.exists():
+                with open(str(out), newline="") as fh:
+                    rows = list(csv.DictReader(fh))
+                by_id = {r["id"]: r for r in rows}
+                annotated = [tid for tid in ("T1", "T2", "T3", "T4")
+                             if by_id.get(tid, {}).get("regions")
+                             or by_id.get(tid, {}).get("annotated_genes")]
+                check(annotated == expected_terms,
+                      "GREAT map=%s annotated rows %r, expected %r" % (
+                          map_value, annotated, expected_terms))
+                if "T3" in by_id:
+                    check(not by_id["T3"]["regions"] and not by_id["T3"]["annotated_genes"],
+                          "GREAT map=%s unexpectedly annotated non-significant T3" % map_value)
+                for tid in expected_terms:
+                    check(by_id[tid]["regions"] == "chr1:100-200"
+                          and by_id[tid]["annotated_genes"] == "G1,G2",
+                          "GREAT map=%s row %s lacks BED-style regions/genes: %r" % (
+                              map_value, tid, by_id[tid]))
 
         assoc_script = str(SCRIPTS / "region_gene_association_GREAT.R")
         genes = td / "genes.txt"
@@ -850,6 +920,154 @@ def test_overview_plot_branches():
               "overview_plot.R accepted aggregate CSV missing required columns")
 
 
+OVERVIEW_CAPTURE_OVERRIDE = r'''
+# Test override: capture plot data/factor order instead of rendering PNGs.
+ggsave_new <- function(filename, results_path, plot, width=5, height=5, units="in"){
+  cap <- Sys.getenv("STUB_OVERVIEW_CAPTURE")
+  if (!nzchar(cap)) stop("STUB_OVERVIEW_CAPTURE not set")
+  df <- as.data.frame(plot$data)
+  df$term_levels <- paste(levels(plot$data$terms), collapse="||")
+  df$feature_levels <- paste(levels(plot$data$feature_set), collapse="||")
+  fs <- plot$scales$get_scales("fill")
+  ss <- plot$scales$get_scales("size")
+  df$fill_label <- if (!is.null(fs)) fs$name else ""
+  df$size_label <- if (!is.null(ss)) ss$name else ""
+  utils::write.csv(df, paste0(cap, ".", filename, ".data.csv"), row.names=FALSE)
+  stars <- NULL
+  for (layer in plot$layers) {
+    if (is.data.frame(layer$data) && nrow(layer$data) > 0) {
+      stars <- as.data.frame(layer$data)
+      break
+    }
+  }
+  if (!is.null(stars)) {
+    utils::write.csv(stars, paste0(cap, ".", filename, ".stars.csv"), row.names=FALSE)
+  }
+  invisible(file.create(paste0(results_path, "/", filename, ".captured")))
+}
+'''
+
+
+def read_csv_rows(path):
+    with open(str(path), newline="") as fh:
+        return list(csv.DictReader(fh))
+
+
+def test_overview_plot_semantics():
+    rscript, _ = r_toolchain()
+    if not rscript:
+        print("SKIP: R/Rscript unavailable; overview_plot semantics tests skipped")
+        return
+    probe = run([rscript, "-e",
+                 "cat(all(c('ggplot2','data.table','reshape2','pheatmap') %in% "
+                 "rownames(installed.packages())))"])
+    if probe.stdout.strip() != "TRUE":
+        print("SKIP: R overview_plot dependencies unavailable; semantics tests skipped")
+        return
+    with tempfile.TemporaryDirectory() as td:
+        td = Path(td)
+        lib = td / "lib"
+        lib.mkdir()
+        install_stub_package(td, lib, "svglite", [], "")
+        custom = td / "scripts"
+        custom.mkdir()
+        shutil.copy2(str(SCRIPTS / "utils.R"), str(custom / "utils.R"))
+        shutil.copy2(str(SCRIPTS / "empty_result.R"), str(custom / "empty_result.R"))
+        with open(str(custom / "utils.R"), "a", encoding="utf-8") as fh:
+            fh.write(OVERVIEW_CAPTURE_OVERRIDE)
+        env = os.environ.copy()
+        prev = env.get("R_LIBS", "")
+        env["R_LIBS"] = str(lib) + (os.pathsep + prev if prev else "")
+        script = str(SCRIPTS / "overview_plot.R")
+
+        # GREAT: log2 + or_cap apply to fold_enrichment_hyper; rows always
+        # clustered; cluster_summary=0 keeps columns in input order; adjp_th
+        # selects significant terms for specificTerms/stars without dropping
+        # non-significant terms from topTerms or the input CSV.
+        great_csv = td / "great.csv"
+        great_csv.write_text(
+            "name,description,p_adjust_hyper,fold_enrichment_hyper\n"
+            "S1,T1,0.001,16\nS2,T1,0.001,16\n"
+            "S1,T2,0.002,2\nS2,T2,0.002,2\n"
+            "S1,T3,0.003,1024\nS2,T3,0.003,1024\n"
+            "S1,T4,0.2,1.4142135623730951\nS2,T4,0.2,1.4142135623730951\n",
+            encoding="utf-8")
+        cap = td / "cap_great"
+        e = env.copy()
+        e["STUB_OVERVIEW_CAPTURE"] = str(cap)
+        p = run([rscript, script, str(great_csv), str(td / "gt.png"), str(td / "gs.png"),
+                 "GREAT", "DB", "ATAC", str(custom / "utils.R"),
+                 "description", "p_adjust_hyper", "fold_enrichment_hyper",
+                 "4", "4", "5", "0.01", "0"], env=e)
+        check(p.returncode == 0, "overview_plot GREAT semantics run failed: %s%s"
+              % (p.stdout, p.stderr))
+        top_path = Path(str(cap) + ".ATAC_DB_summary_topTerms.data.csv")
+        spec_path = Path(str(cap) + ".ATAC_DB_summary_specificTerms.data.csv")
+        top_stars_path = Path(str(cap) + ".ATAC_DB_summary_topTerms.stars.csv")
+        spec_stars_path = Path(str(cap) + ".ATAC_DB_summary_specificTerms.stars.csv")
+        if not all(x.exists() for x in (top_path, spec_path, top_stars_path, spec_stars_path)):
+            check(False, "overview_plot GREAT semantics capture files missing")
+        else:
+            top = read_csv_rows(top_path)
+            spec = read_csv_rows(spec_path)
+            top_stars = read_csv_rows(top_stars_path)
+            spec_stars = read_csv_rows(spec_stars_path)
+            check(len(top) == 8, "GREAT topTerms expected 4 terms x 2 features, got %d rows" % len(top))
+            check(set(r["terms"] for r in top) == {"T1", "T2", "T3", "T4"},
+                  "GREAT topTerms should keep all selected terms including non-significant T4")
+            check(all(r["feature_levels"] == "S1||S2" for r in top),
+                  "cluster_summary=0 must keep summary-plot columns in input order")
+            check(all(r["term_levels"] != "T1||T2||T3||T4" for r in top)
+                  and top[0]["term_levels"] == "T2||T4||T1||T3",
+                  "summary-plot term rows must always be hierarchically clustered/reordered")
+            check(all(r["fill_label"] == "log2(fold_enrichment_hyper)" for r in top),
+                  "GREAT summary plot must use log2(fold_enrichment_hyper) fill label")
+            check(all("-log10(" in r["size_label"] and "p_adjust_hyper" in r["size_label"]
+                      for r in top),
+                  "GREAT summary plot size label should be -log10(p_adjust_hyper)")
+            by_effect = {}
+            for r in top:
+                by_effect[(r["terms"], r["feature_set"])] = float(r["effect"])
+            check(abs(by_effect[("T3", "S1")] - 5.0) < 1e-6
+                  and abs(by_effect[("T3", "S2")] - 5.0) < 1e-6,
+                  "or_cap must cap GREAT log2(fold enrichment) at 5: %r" % by_effect)
+            check(abs(by_effect[("T1", "S1")] - 4.0) < 1e-6,
+                  "GREAT log2(16) effect should be 4, got %r" % by_effect[("T1", "S1")])
+            check(abs(by_effect[("T2", "S1")] - 1.0) < 1e-6,
+                  "GREAT log2(2) effect should be 1, got %r" % by_effect[("T2", "S1")])
+            check(set(r["terms"] for r in spec) == {"T1", "T2", "T3"},
+                  "specificTerms must exclude non-significant T4 (p_adjust 0.2 > 0.01)")
+            check(set(r["terms"] for r in top_stars) == {"T1", "T2", "T3"},
+                  "topTerms stars must exclude non-significant T4")
+            check(set(r["terms"] for r in spec_stars) == {"T1", "T2", "T3"},
+                  "specificTerms stars must exclude non-significant T4")
+
+        # preranked_GSEApy: cluster_summary=0 keeps feature-set columns in
+        # input order; cluster_summary=1 clusters/reorders them.
+        prerank_csv = td / "prerank.csv"
+        prerank_csv.write_text(
+            "name,Term,NOM_p_val,FDR_q_val,NES,Tag\n"
+            "A,T1,0.001,0.001,0,0/1\nB,T1,0.001,0.001,2.5,0/1\nC,T1,0.001,0.001,5,0/1\n"
+            "A,T2,0.001,0.001,5,0/1\nB,T2,0.001,0.001,2.5,0/1\nC,T2,0.001,0.001,0,0/1\n",
+            encoding="utf-8")
+        for flag, expected_levels in ((0, "A||B||C"), (1, "C||A||B")):
+            cap_p = td / ("cap_prerank_%d" % flag)
+            ep = env.copy()
+            ep["STUB_OVERVIEW_CAPTURE"] = str(cap_p)
+            pp = run([rscript, script, str(prerank_csv), str(td / ("pt%d.png" % flag)),
+                      str(td / ("ps%d.png" % flag)),
+                      "preranked_GSEApy", "DB", "RNA", str(custom / "utils.R"),
+                      "Term", "FDR_q_val", "NES", "2", "4", "5", "0.05", str(flag)], env=ep)
+            check(pp.returncode == 0, "overview_plot preranked cluster_summary=%d failed: %s%s"
+                  % (flag, pp.stdout, pp.stderr))
+            ptop = Path(str(cap_p) + ".RNA_DB_summary_topTerms.data.csv")
+            prows = read_csv_rows(ptop) if ptop.exists() else []
+            check(bool(prows) and prows[0]["feature_levels"] == expected_levels,
+                  "cluster_summary=%d expected feature-set order %s, got %r" % (
+                      flag, expected_levels,
+                      prows[0]["feature_levels"] if prows else None))
+
+
 TOOL_COLUMNS = {
     "ORA_GSEApy": ["P_value", "Adjusted_P_value", "Odds_Ratio", "Overlap", "Term"],
     "preranked_GSEApy": ["NOM_p_val", "FDR_q_val", "NES", "Tag", "Term"],
@@ -864,7 +1082,8 @@ def main():
               test_great_script_branches,
               test_process_results_pycisTarget_branches,
               test_enrichment_plot_script_branches,
-              test_overview_plot_branches):
+              test_overview_plot_branches,
+              test_overview_plot_semantics):
         t()
     if ERRORS:
         print("branch checks FAILED (%d issue(s))" % len(ERRORS))

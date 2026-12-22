@@ -162,7 +162,7 @@ oxo-flow run main.oxoflow -t aggregate_LOLA_LOLACore_ATAC
 
 Configuration lives in the `[config]` section of `main.oxoflow`: input data
 paths, databases, pycisTarget/GREAT parameters, column-name mappings, and
-significance thresholds. Upstream nested dicts are flattened into prefixed
+summary-plot/annotation thresholds. Upstream nested dicts are flattened into prefixed
 top-level keys (see the Fidelity section below). `config/config.yaml` mirrors
 the checked-in defaults; the `config_export` rule renders the
 runtime-effective configuration (including CLI/profile overrides) from the
@@ -190,15 +190,23 @@ Key defaults and units (the full annotated list is the `[config]` block in
 | `pycistarget_db_label` | `hg38_screen_v10clust` | Output/label directory for the configured pycisTarget database. |
 | `great_mode`, `great_min_gene_set_size` | `basalPlusExt`, `0` | GREAT association mode; minimum gene-set size (`0` = no minimum). |
 | `great_basal_upstream`, `great_basal_downstream`, `great_extension` | `5000`, `1000`, `1000000` | **bp** upstream/downstream of TSS for the basal region and maximum extension. |
-| `great_map_associated_regions` | `1` | `1` maps each region to associated genes. |
-| `adjp_th_ORA_GSEApy`, `adjp_th_preranked_GSEApy` | `0.05`, `0.05` | **Adjusted p-value** cutoff; significant when `adjusted_p <= threshold`. |
-| `adjp_th_GREAT`, `adjp_th_LOLA` | `0.01`, `0.01` | **Adjusted p-value** (BH) cutoff; significant when `adjusted_p <= threshold`. |
-| `adjp_th_pycisTarget`, `adjp_th_RcisTarget` | `5`, `5` | **NES score** cutoff (not a p-value); significant when `NES >= threshold`. |
-| `adjp_cap`, `or_cap`, `nes_cap` | `4`, `5`, `5` | Summary-plot caps: `-log10(adjusted p)`, `|log2(odds ratio)|`, and `|NES|`. |
-| `top_terms_n`, `cluster_summary` | `5`, `1` | Top terms per feature set; `1` clusters summary-plot rows/columns (`0` = off). |
-| `pycistarget_*` | see `[config]` | Fraction overlap `0.4`, AUC `0.005`, NES `3`, rank `0.05`, annotation version `v10nr_clust`, space-separated `annotations_to_use`, `term_col = Direct_annot` (first annotation), motif-similarity FDR `0.001`. |
-| `rcistarget_*` | see `[config]` | NES `3`, `aucMaxRank = 0.05 × ncol(rankings)`, gene ERN method `aprox`, max rank `5000`. |
+| `great_map_associated_regions` | `1` | Number of top significant GREAT terms annotated with regions/genes: `0` = none; `-1` = all significant terms (`adjusted_p <= adjp_th_GREAT`); `n >= 1` = top `n` significant terms (default `1` annotates only the top term, not every region). Annotating all or many terms can be slow/large and may exceed Excel's 32,767-character cell limit. |
+| `adjp_th_ORA_GSEApy`, `adjp_th_preranked_GSEApy` | `0.05`, `0.05` | **Summary-plot only** adjusted p-value cutoff (`adjusted_p <= threshold`): controls summary-plot stars and `specificTerms` selection; result CSVs are not filtered. |
+| `adjp_th_GREAT`, `adjp_th_LOLA` | `0.01`, `0.01` | **Summary-plot only** adjusted p-value (BH) cutoff (`adjusted_p <= threshold`): controls summary-plot stars and `specificTerms` selection; `adjp_th_GREAT` also selects significant GREAT terms for `regions`/`annotated_genes` annotation. Result CSVs are not filtered. |
+| `adjp_th_pycisTarget`, `adjp_th_RcisTarget` | `5`, `5` | **Summary-plot only** NES cutoff (not a p-value; `NES >= threshold`): controls summary-plot stars and `specificTerms` selection; result CSVs are not filtered. Motif calling uses the separate tool thresholds `pycistarget_nes_threshold` and `rcistarget_nesThreshold` (both `3`). |
+| `adjp_cap`, `or_cap`, `nes_cap` | `4`, `5`, `5` | Summary-plot caps: `-log10(adjusted p)` (`adjp_cap` for ORA_GSEApy, preranked_GSEApy, GREAT, LOLA), `abs(log2(effect size))` (`or_cap` for ORA_GSEApy and LOLA odds ratios and GREAT `fold_enrichment_hyper`), and `abs(NES)` (`nes_cap` for preranked_GSEApy). pycisTarget/RcisTarget summary plots are not capped. |
+| `top_terms_n`, `cluster_summary` | `5`, `1` | `top_terms_n`: top terms per feature set selected for summary plots. `cluster_summary`: `1` enables hierarchical clustering/reordering of summary-plot feature-set columns (when more than one); `0` disables column clustering only. Term rows are always hierarchically clustered/reordered when there is more than one, regardless of this flag. |
+| `pycistarget_*` | see `[config]` | Includes tool NES threshold `pycistarget_nes_threshold` `3` (motif calling; distinct from summary-plot `adjp_th_pycisTarget` `5`), fraction overlap `0.4`, AUC `0.005`, rank `0.05`, annotation version `v10nr_clust`, space-separated `annotations_to_use`, `term_col = Direct_annot` (first annotation), motif-similarity FDR `0.001`. |
+| `rcistarget_*` | see `[config]` | Includes tool NES threshold `rcistarget_nesThreshold` `3` (motif calling; distinct from summary-plot `adjp_th_RcisTarget` `5`), `aucMaxRank = 0.05 × ncol(motifRankings)` (after background re-ranking), gene ERN method `aprox`, max rank `5000`. |
 | `[defaults]` `threads`, `memory` | `1`, `"32000M"` | Per-rule defaults; total memory scales with `-j`. |
+
+> **Threshold scope.** `adjp_th_*` keys do not filter the per-tool result
+> CSVs. They control summary-plot significance stars and `specificTerms`
+> selection; `adjp_th_GREAT` additionally selects which significant terms
+> receive `regions`/`annotated_genes` in the GREAT table. Motif calling uses
+> the separate tool thresholds `pycistarget_nes_threshold` and
+> `rcistarget_nesThreshold` (`3`), not the summary-plot cutoffs
+> `adjp_th_pycisTarget`/`adjp_th_RcisTarget` (`5`).
 
 ### Outputs
 
@@ -216,23 +224,41 @@ test/results/enrichment_analysis/
 │   ├── ORA_GSEApy/Azimuth_2023/Bcell_open_regions_Azimuth_2023.csv|.png
 │   └── ORA_GSEApy/Reactome/Bcell_open_regions_Reactome.csv|.png
 ├── Ery_open_regions/                 # same per-feature-set layout
+├── Bcell_ranked/preranked_GSEApy/
+│   ├── Azimuth_2023/Bcell_ranked_Azimuth_2023.csv|.png
+│   └── Reactome/Bcell_ranked_Reactome.csv|.png
+├── Ery_ranked/preranked_GSEApy/
+│   ├── Azimuth_2023/Ery_ranked_Azimuth_2023.csv|.png
+│   └── Reactome/Ery_ranked_Reactome.csv|.png
 ├── all_regions/GREAT/                # background set: genes.txt + region-gene association
 ├── ATAC/                             # per-group aggregates + summary plots
 │   ├── GREAT/{Azimuth_2023,Reactome}/ATAC_<db>_all.csv and ATAC_<db>_summary_{topTerms,specificTerms}.png
 │   ├── LOLA/LOLACore/ATAC_LOLACore_all.csv and ATAC_LOLACore_summary_{topTerms,specificTerms}.png
 │   └── ORA_GSEApy/{Azimuth_2023,Reactome}/ATAC_<db>_all.csv and ATAC_<db>_summary_{topTerms,specificTerms}.png
-├── RNA/preranked_GSEApy/{Azimuth_2023,Reactome}/RNA_<db>_all.csv (+ summary PNGs)
+├── RNA/preranked_GSEApy/{Azimuth_2023,Reactome}/RNA_<db>_all.csv (+ RNA_<db>_summary_{topTerms,specificTerms}.png)
 └── configs/
     ├── Corces_CellTypes_config.yaml  # runtime-effective config (or labelled template fallback)
     └── Corces_CellTypes_annot.csv    # copy of the documentation annotation
-resources/Corces_CellTypes/enrichment_analysis/{Azimuth_2023,Reactome}.gmt  # prepared GSEApy GMTs
+```
+
+The `prepare_databases_*` rules write the prepared GSEApy GMTs at the
+working-directory root, **outside** `result_path`:
+
+```
+resources/Corces_CellTypes/enrichment_analysis/{Azimuth_2023,Reactome}.gmt
 ```
 
 Each per-feature-set `.csv` is the tool's enrichment table, `.png` is its plot;
 per-group `*_all.csv` tables combine the feature sets, and the `*_summary_*.png`
 plots summarize them. Zero-result runs still produce an explicit `<output>.empty`
 marker beside a header-only/zero-byte output (see Deviations from upstream).
-Rule logs are written under `logs/rules/` in the working directory.
+Rule blocks declare per-rule `log = "logs/rules/...log"` paths, but on the
+pinned oxo-flow 0.38.0 local engine those files are not materialized (an
+empty `logs/rules/` directory may be created): run output and rule
+stderr/stdout are written to `.oxo-flow/logs/oxo-flow.log`, and per-rule
+tails are stored in `.oxo-flow/checkpoint.json` under
+`rule_runs.<rule>.stderr_tail` / `stdout_tail` (failed rules are also listed
+in `failed_rules`).
 
 Optional branches add only their own subdirectories when enabled:
 
@@ -475,9 +501,11 @@ bash test/run.sh
 Runs `validate` + `lint` + `dry-run` against the released oxo-flow engine
 (requires the `OXO` environment variable or `oxo-flow` on `PATH`) plus offline
 static checks (`test/check_static.py`: documentation/metadata claims and
-static-block scope, fixture paths/no duplicate fixtures, `config/config.yaml`
-mirror drift, pycisTarget/RcisTarget fail-closed semantics, and env pin
-coverage), numeric/regression tests (`test/test_numeric.py`, plus base-R
+static-block scope, Markdown table validity, config/threshold/log/output
+semantics tied to script behavior, fixture paths/no duplicate fixtures,
+`config/config.yaml` mirror drift, pycisTarget/RcisTarget fail-closed
+semantics, and env pin coverage), numeric/regression tests
+(`test/test_numeric.py`, plus base-R
 tests in `test/test_lola_or.R` and `test/test_plot_overlap.R` when `Rscript`
 is available: LOLA Fisher odds-ratio fixture, two-run nonempty→empty output
 clearing, GSEApy ORA/preranked parsing and zero-result behavior, overlap
@@ -485,15 +513,18 @@ clearing, GSEApy ORA/preranked parsing and zero-result behavior, overlap
 argument tokenization), executed branch tests (`test/test_branches.py`:
 minimal stub R packages/Python modules run the real LOLA, RcisTarget,
 `process_results_pycisTarget` and `enrichment_plot.R` scripts across success,
-empty-input, zero-overlap/fail-closed, and malformed-input branches; the
-pycisTarget aggregator branch is covered in `test_numeric.py`), and gated
-engine-plan tests (`test/test_gated_engine.py`: dry-run with default-off
-branches disabled/enabled, configured DB label/paths/annotations, and executed
+empty-input, zero-overlap/fail-closed, and malformed-input branches; GREAT
+association-mapping modes and overview_plot row/column clustering, caps and
+threshold scope are exercised through stubbed R packages and plot-data
+capture; the pycisTarget aggregator branch is covered in `test_numeric.py`),
+and gated engine-plan tests (`test/test_gated_engine.py`: dry-run with
+default-off branches disabled/enabled, configured DB label/paths/annotations,
 rendered pycisTarget commands against a stub `pycistarget` CLI for success and
-fail-closed behavior). CI installs Python/pandas and R so the script and
-engine branch tests execute; the full ggplot2 rendering test runs when
-ggplot2/data.table are installed (these tests skip with an explicit message
-when an optional runtime is absent).
+fail-closed behavior, default output-tree coverage against the README, and
+rule-log location behavior against the README). CI installs Python/pandas and
+R so the script and engine branch tests execute; the full ggplot2 rendering
+test runs when ggplot2/data.table are installed (these tests skip with an
+explicit message when an optional runtime is absent).
 
 ## Troubleshooting
 
@@ -503,7 +534,7 @@ when an optional runtime is absent).
 | `config_export`/`test/run.sh` reports mirror drift | `[config]` in `main.oxoflow` and `config/config.yaml` disagree. Update both files; the exporter uses `config.yaml` as its template while the run reads `main.oxoflow`. |
 | Editing `config/annotation.csv` does not change the plan | Expected: the rule graph is static. Edit `[config]`/module blocks; `annotation.csv` is export-only (see [Adapting to your own data](#adapting-to-your-own-data-static-blocks)). |
 | Motif branch is skipped | Both keys of the branch must be non-empty: `pycistarget_db` + `path_to_motif_annotations`, or `rcistarget_db_hg38_500bp_up_100bp_down_v10clust` + `rcistarget_motif_annot`. Empty strings disable the branch. |
-| pycisTarget rule fails or downstream CSVs are missing | The branch is fail-closed: a failing `pycistarget cistarget` or 0-byte HDF5 exits nonzero (no empty outputs are fabricated). Check the `pycistarget_db` feather, annotation table, `pycistarget_db_label`, `genome`/`species`, and the rule log under `logs/rules/`. |
+| pycisTarget rule fails or downstream CSVs are missing | The branch is fail-closed: a failing `pycistarget cistarget` or 0-byte HDF5 exits nonzero (no empty outputs are fabricated). Check the `pycistarget_db` feather, annotation table, `pycistarget_db_label`, `genome`/`species`, and the failure stderr in the console output, `.oxo-flow/logs/oxo-flow.log`, and `.oxo-flow/checkpoint.json` (`rule_runs.<rule>.stderr_tail`; declared `logs/rules/` files are not materialized by the pinned local engine). |
 | `RcisTarget` fails after starting | cisTarget exceptions are fail-closed. Verify the rankings feather and motif annotation paths; the two explicit empty-input early exits are intentional. |
 | `prepare_databases_*` fails | Only `.gmt` and `.json` database files are accepted (other extensions fail closed with exit 1). Check `db_*` paths. |
 | `conda`/`mamba` not found when rules start | Tool delivery uses pinned conda environments in `envs/*.yaml`; keep `conda` or `mamba` on `PATH` (or activate an environment providing it). |

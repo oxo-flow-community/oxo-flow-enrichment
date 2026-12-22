@@ -123,7 +123,9 @@ res <- great(gr = regionSet_query,
 # get & save result table
 tb <- getEnrichmentTable(res, min_region_hits = 0)
 tb$description <- paste(tb$description, tb$id)
-# annotate (near) significant enrichments with features
+# annotate selected (near) significant enrichments with features:
+# map_associated_regions = 0 (none), -1 (all significant terms), or n > 0
+# (top n significant terms by adjusted p-value; default 1 = top term only)
 tb <- annot_terms_with_features(res, tb)
 write_table_result(tb, result_path,
                    reason="GREAT returned zero-row enrichment table")
