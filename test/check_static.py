@@ -356,10 +356,12 @@ def readme_usability_problems(readme):
                     r"rule log under\s+`?logs/rules/"):
         if re.search(pattern, lower):
             problems.append("README claims rule logs are written under logs/rules/")
-    for token in (".oxo-flow/logs/oxo-flow.log", "stderr_tail",
+    for token in (".oxo-flow/logs/oxo-flow.log", "stderr_tail", "stdout_tail",
                   "checkpoint.json", "logs/rules"):
         if token not in lower:
             problems.append("README troubleshooting must document actual log location token %r" % token)
+    if "stderr/stdout are written to `.oxo-flow/logs/oxo-flow.log`" in lower:
+        problems.append("README overstates what the engine run log captures")
     if "not materialized" not in lower:
         problems.append("README must say declared logs/rules files are not materialized")
 

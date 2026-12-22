@@ -564,7 +564,7 @@ LOG_PROBE_OK = LOG_PROBE_HEADER + '''
 name = "ok_rule"
 description = "successful rule with declared log path"
 output = ["{config.out_dir}/ok.txt"]
-shell = "mkdir -p out && echo ok > out/ok.txt"
+shell = "mkdir -p out && echo probe-stdout-detail && echo ok > out/ok.txt"
 log = "logs/rules/ok_rule.log"
 '''
 
@@ -604,6 +604,8 @@ def test_rule_log_location_docs():
         ok_run = ok_ckpt.get("rule_runs", {}).get("ok_rule", {})
         check(ok_run.get("status") == "success",
               "checkpoint rule_runs.ok_rule should report success: %r" % ok_run)
+        check("probe-stdout-detail" in ok_run.get("stdout_tail", ""),
+              "checkpoint rule_runs.ok_rule.stdout_tail missing stdout: %r" % ok_run)
 
         fail_dir = td / "fail"
         fail_dir.mkdir()

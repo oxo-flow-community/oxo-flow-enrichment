@@ -254,11 +254,11 @@ plots summarize them. Zero-result runs still produce an explicit `<output>.empty
 marker beside a header-only/zero-byte output (see Deviations from upstream).
 Rule blocks declare per-rule `log = "logs/rules/...log"` paths, but on the
 pinned oxo-flow 0.38.0 local engine those files are not materialized (an
-empty `logs/rules/` directory may be created): run output and rule
-stderr/stdout are written to `.oxo-flow/logs/oxo-flow.log`, and per-rule
-tails are stored in `.oxo-flow/checkpoint.json` under
-`rule_runs.<rule>.stderr_tail` / `stdout_tail` (failed rules are also listed
-in `failed_rules`).
+empty `logs/rules/` directory may be created). The engine run log is
+`.oxo-flow/logs/oxo-flow.log` (it includes rule stderr shown during the run);
+per-rule `stderr_tail` / `stdout_tail` are stored in
+`.oxo-flow/checkpoint.json` under `rule_runs.<rule>` (failed rules are also
+listed in `failed_rules`).
 
 Optional branches add only their own subdirectories when enabled:
 
