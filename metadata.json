@@ -3,7 +3,7 @@
   "title": "Region set and gene set enrichment: LOLA, GREAT, pycisTarget and GSEA",
   "origin": "port",
   "rating": "live-verified",
-  "engine": "oxo-flow",
+  "engine": "snakemake",
   "source": {
     "repo": "epigen/enrichment_analysis",
     "url": "https://github.com/epigen/enrichment_analysis",
