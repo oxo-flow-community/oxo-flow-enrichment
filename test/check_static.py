@@ -877,6 +877,44 @@ def motif_disclosure_problems(meta, readme):
     return problems
 
 
+def port_engine_contract_problems(meta):
+    """metadata.json engine contract (workflow-repo-spec schema table).
+
+    A port must declare the UPSTREAM workflow engine in ``engine``
+    (``snakemake`` or ``nextflow``); ``oxo-flow`` is reserved for originals.
+    The oxo-flow runtime floor is a separate field and must stay declared in
+    ``installation.engine``.
+    """
+    problems = []
+    if meta.get("origin") == "port" and meta.get("engine") not in ("snakemake", "nextflow"):
+        problems.append(
+            "origin=port must declare the upstream workflow engine "
+            "(snakemake|nextflow) in engine, got %r; the oxo-flow runtime "
+            "floor belongs in installation.engine" % (meta.get("engine"),))
+    if "oxo-flow" not in meta.get("installation", {}).get("engine", ""):
+        problems.append("metadata installation.engine must keep declaring the oxo-flow runtime requirement")
+    return problems
+
+
+def check_metadata_engine_contract():
+    meta = json.loads(text("metadata.json"))
+    for problem in port_engine_contract_problems(meta):
+        check(False, "metadata engine contract: %s" % problem)
+    # Mutation self-checks: the historical wrong value (a port claiming
+    # engine=oxo-flow) and a dropped oxo-flow runtime floor must both be
+    # flagged by the contract helper.
+    mutations = [
+        (lambda m: m.__setitem__("engine", "oxo-flow"), "engine=oxo-flow"),
+        (lambda m: m.pop("installation"), "missing installation"),
+        (lambda m: m.__setitem__("engine", None), "engine=null"),
+    ]
+    for mutate, label in mutations:
+        mutated = json.loads(json.dumps(meta))
+        mutate(mutated)
+        check(port_engine_contract_problems(mutated),
+              "metadata engine contract did not catch mutation: %s" % label)
+
+
 def check_docs(main_cfg):
     readme = text("README.md")
     lower = readme.lower()
@@ -1438,6 +1476,7 @@ def check_envs():
 def main():
     main_cfg = check_config_mirror()
     check_docs(main_cfg)
+    check_metadata_engine_contract()
     check_markdown_tables()
     check_usability_docs(main_cfg)
     check_fixtures()
