@@ -77,17 +77,15 @@ result_df = pd.concat(results_list, axis=0)
 if tool == "GREAT":
     result_df = result_df.drop(columns=["regions", "annotated_genes"], errors="ignore")
 
-# save all enirchment results
-atomic_write_csv(results_all_path, result_df)
-
-# If pycistarget, then also save motif hits
+# For pycisTarget, validate and load the side inputs BEFORE publishing any
+# output, so a missing/corrupt motif-hits or cistromes input fails closed
+# without leaving a partial results_all CSV behind.
+hits_list = []
+cistrome_list = []
 if tool == "pycisTarget":
-    hits_list = []
-    cistrome_list = []
-
     for result_path in result_paths:
         if validate_result_input(result_path, "enrichment result"):
-            tmp_name = os.path.basename(result_path).replace("_{}.csv".format(db),"")
+            tmp_name = os.path.basename(result_path).replace("_{}.csv".format(db), "")
 
             hits_path = result_path.replace(".csv", ".motif_hits.csv")
             cistrome_path = result_path.replace(".csv", ".cistromes.csv")
@@ -109,7 +107,11 @@ if tool == "pycisTarget":
                 tmp_res['name'] = tmp_name
                 cistrome_list.append(tmp_res)
 
-    # concatenate all results into one results dataframe
+# save all enrichment results
+atomic_write_csv(results_all_path, result_df)
+
+# If pycistarget, then also save motif hits and cistromes
+if tool == "pycisTarget":
     side_out = results_all_path.replace(".csv", ".motif_hits.csv")
     cis_out = results_all_path.replace(".csv", ".cistromes.csv")
     if hits_list:

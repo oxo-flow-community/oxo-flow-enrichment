@@ -122,8 +122,30 @@ input = []
 expand_inputs = [
     { pattern = "{config.result_path}/{region_set}/pycisTarget/{config.pycistarget_db_label}/{region_set}_{config.pycistarget_db_label}.csv", variables = { region_set = "config.region_sets" } }
 ]
-output = ["{config.result_path}/ATAC/pycisTarget/{config.pycistarget_db_label}/ATAC_{config.pycistarget_db_label}_all.csv"]
-shell = "python scripts/aggregate.py {input} --out {output[0]} --group ATAC --tool pycisTarget --db {config.pycistarget_db_label}"
+output = [
+    "{config.result_path}/ATAC/pycisTarget/{config.pycistarget_db_label}/ATAC_{config.pycistarget_db_label}_all.csv",
+    "{config.result_path}/ATAC/pycisTarget/{config.pycistarget_db_label}/ATAC_{config.pycistarget_db_label}_all.motif_hits.csv",
+    "{config.result_path}/ATAC/pycisTarget/{config.pycistarget_db_label}/ATAC_{config.pycistarget_db_label}_all.cistromes.csv",
+]
+shell = """
+set -euo pipefail
+. scripts/result_shell.sh
+tmp=$(mktemp -d "${TMPDIR:-/tmp}/aggregate_pycisTarget.ATAC.XXXXXX")
+cleanup() { rm -rf "$tmp"; }
+trap cleanup EXIT
+OUT="{output[0]}"
+OUT_HITS="{output[1]}"
+OUT_CIST="{output[2]}"
+mkdir -p "$(dirname "$OUT")"
+for p in {input}; do guard_input_inside_output "$p" "$OUT" "$OUT_HITS" "$OUT_CIST"; done
+clear_declared_output "$OUT"
+clear_declared_output "$OUT_HITS"
+clear_declared_output "$OUT_CIST"
+TMPDIR="$tmp" python scripts/aggregate.py {input} --out "$OUT" --group ATAC --tool pycisTarget --db "{config.pycistarget_db_label}"
+validate_declared_output "$OUT"
+validate_declared_output "$OUT_HITS"
+validate_declared_output "$OUT_CIST"
+"""
 log = "logs/rules/aggregate_pycisTarget_{config.pycistarget_db_label}_ATAC.log"
 tags = ["aggregate", "pycisTarget"]
 
@@ -139,7 +161,19 @@ expand_inputs = [
     { pattern = "{config.result_path}/{region_set}/RcisTarget/hg38_500bp_up_100bp_down_v10clust/{region_set}_hg38_500bp_up_100bp_down_v10clust.csv", variables = { region_set = "config.region_sets" } }
 ]
 output = ["{config.result_path}/ATAC/RcisTarget/hg38_500bp_up_100bp_down_v10clust/ATAC_hg38_500bp_up_100bp_down_v10clust_all.csv"]
-shell = "python scripts/aggregate.py {input} --out {output[0]} --group ATAC --tool RcisTarget --db hg38_500bp_up_100bp_down_v10clust"
+shell = """
+set -euo pipefail
+. scripts/result_shell.sh
+tmp=$(mktemp -d "${TMPDIR:-/tmp}/aggregate_RcisTarget.ATAC.XXXXXX")
+cleanup() { rm -rf "$tmp"; }
+trap cleanup EXIT
+OUT="{output[0]}"
+mkdir -p "$(dirname "$OUT")"
+for p in {input}; do guard_input_inside_output "$p" "$OUT"; done
+clear_declared_output "$OUT"
+TMPDIR="$tmp" python scripts/aggregate.py {input} --out "$OUT" --group ATAC --tool RcisTarget --db hg38_500bp_up_100bp_down_v10clust
+validate_declared_output "$OUT"
+"""
 log = "logs/rules/aggregate_RcisTarget_hg38_500bp_up_100bp_down_v10clust_ATAC.log"
 tags = ["aggregate", "RcisTarget"]
 

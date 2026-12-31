@@ -132,7 +132,28 @@ output = [
     "{config.result_path}/ATAC/pycisTarget/{config.pycistarget_db_label}/ATAC_{config.pycistarget_db_label}_summary_topTerms.png",
     "{config.result_path}/ATAC/pycisTarget/{config.pycistarget_db_label}/ATAC_{config.pycistarget_db_label}_summary_specificTerms.png",
 ]
-shell = "Rscript scripts/overview_plot.R {input[0]} {output[0]} {output[1]} pycisTarget {config.pycistarget_db_label} ATAC scripts/utils.R {config.cn_pycisTarget_term} {config.cn_pycisTarget_adj_pvalue} {config.cn_pycisTarget_effect_size} {config.top_terms_n} {config.adjp_cap} {config.or_cap} {config.adjp_th_pycisTarget} {config.cluster_summary}"
+shell = """
+set -euo pipefail
+. scripts/result_shell.sh
+tmp=$(mktemp -d "${TMPDIR:-/tmp}/visualize_pycisTarget.ATAC.XXXXXX")
+cleanup() { rm -rf "$tmp"; }
+trap cleanup EXIT
+OUT_TOP="{output[0]}"
+OUT_SPEC="{output[1]}"
+mkdir -p "$(dirname "$OUT_TOP")"
+guard_input_inside_output "{input[0]}" "$OUT_TOP" "$OUT_SPEC"
+clear_declared_output "$OUT_TOP"
+clear_declared_output "$OUT_SPEC"
+STAGED_TOP="$tmp/ATAC_{config.pycistarget_db_label}_summary_topTerms.png"
+STAGED_SPEC="$tmp/ATAC_{config.pycistarget_db_label}_summary_specificTerms.png"
+TMPDIR="$tmp" Rscript scripts/overview_plot.R "{input[0]}" "$STAGED_TOP" "$STAGED_SPEC" pycisTarget "{config.pycistarget_db_label}" ATAC scripts/utils.R "{config.cn_pycisTarget_term}" "{config.cn_pycisTarget_adj_pvalue}" "{config.cn_pycisTarget_effect_size}" {config.top_terms_n} {config.adjp_cap} {config.or_cap} {config.adjp_th_pycisTarget} {config.cluster_summary}
+validate_declared_output "$STAGED_TOP" 1
+validate_declared_output "$STAGED_SPEC" 1
+publish_staged_file "$STAGED_TOP" "$OUT_TOP"
+publish_staged_file "$STAGED_SPEC" "$OUT_SPEC"
+validate_declared_output "$OUT_TOP" 1
+validate_declared_output "$OUT_SPEC" 1
+"""
 log = "logs/rules/visualize_pycisTarget_{config.pycistarget_db_label}_ATAC.log"
 tags = ["visualize", "pycisTarget"]
 report = "Summary of the top and most specific enrichment analysis results of group ATAC in the configured pycisTarget database."
@@ -149,7 +170,28 @@ output = [
     "{config.result_path}/ATAC/RcisTarget/hg38_500bp_up_100bp_down_v10clust/ATAC_hg38_500bp_up_100bp_down_v10clust_summary_topTerms.png",
     "{config.result_path}/ATAC/RcisTarget/hg38_500bp_up_100bp_down_v10clust/ATAC_hg38_500bp_up_100bp_down_v10clust_summary_specificTerms.png",
 ]
-shell = "Rscript scripts/overview_plot.R {input[0]} {output[0]} {output[1]} RcisTarget hg38_500bp_up_100bp_down_v10clust ATAC scripts/utils.R {config.cn_RcisTarget_term} {config.cn_RcisTarget_adj_pvalue} {config.cn_RcisTarget_effect_size} {config.top_terms_n} {config.adjp_cap} {config.or_cap} {config.adjp_th_RcisTarget} {config.cluster_summary}"
+shell = """
+set -euo pipefail
+. scripts/result_shell.sh
+tmp=$(mktemp -d "${TMPDIR:-/tmp}/visualize_RcisTarget.ATAC.XXXXXX")
+cleanup() { rm -rf "$tmp"; }
+trap cleanup EXIT
+OUT_TOP="{output[0]}"
+OUT_SPEC="{output[1]}"
+mkdir -p "$(dirname "$OUT_TOP")"
+guard_input_inside_output "{input[0]}" "$OUT_TOP" "$OUT_SPEC"
+clear_declared_output "$OUT_TOP"
+clear_declared_output "$OUT_SPEC"
+STAGED_TOP="$tmp/ATAC_hg38_500bp_up_100bp_down_v10clust_summary_topTerms.png"
+STAGED_SPEC="$tmp/ATAC_hg38_500bp_up_100bp_down_v10clust_summary_specificTerms.png"
+TMPDIR="$tmp" Rscript scripts/overview_plot.R "{input[0]}" "$STAGED_TOP" "$STAGED_SPEC" RcisTarget hg38_500bp_up_100bp_down_v10clust ATAC scripts/utils.R "{config.cn_RcisTarget_term}" "{config.cn_RcisTarget_adj_pvalue}" "{config.cn_RcisTarget_effect_size}" {config.top_terms_n} {config.adjp_cap} {config.or_cap} {config.adjp_th_RcisTarget} {config.cluster_summary}
+validate_declared_output "$STAGED_TOP" 1
+validate_declared_output "$STAGED_SPEC" 1
+publish_staged_file "$STAGED_TOP" "$OUT_TOP"
+publish_staged_file "$STAGED_SPEC" "$OUT_SPEC"
+validate_declared_output "$OUT_TOP" 1
+validate_declared_output "$OUT_SPEC" 1
+"""
 log = "logs/rules/visualize_RcisTarget_hg38_500bp_up_100bp_down_v10clust_ATAC.log"
 tags = ["visualize", "RcisTarget"]
 report = "Summary of the top and most specific enrichment analysis results of group ATAC in database hg38_500bp_up_100bp_down_v10clust using RcisTarget."
