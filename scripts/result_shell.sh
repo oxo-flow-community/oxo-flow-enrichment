@@ -28,6 +28,10 @@ stage_canonical() {
         esac
         n=$((n + 1))
     done
+    if [ -L "$p" ]; then
+        echo "ERROR: cannot resolve path '$1' (symlink loop or more than 40 hops)" >&2
+        return 1
+    fi
     if [ -d "$p" ]; then
         (cd "$p" && pwd -P)
     else
@@ -103,6 +107,10 @@ publish_staged_file() {
         echo "ERROR: staged output '$src' is missing or not a regular file" >&2
         return 1
     fi
+    if [ -d "$dest" ] || { [ -e "$dest" ] && [ ! -f "$dest" ]; }; then
+        echo "ERROR: destination '$dest' exists and is not a regular file; refusing to publish" >&2
+        return 1
+    fi
     dir=$(dirname "$dest")
     base=$(basename "$dest")
     mkdir -p "$dir" || return 1
@@ -115,6 +123,13 @@ publish_staged_file() {
     if ! chmod 0644 "$tmp"; then
         rm -f "$tmp"
         echo "ERROR: failed to set permissions on staged output for '$dest'" >&2
+        return 1
+    fi
+    # Re-check immediately before the rename: mv into a directory would move
+    # the temporary file inside it and still return 0.
+    if [ -d "$dest" ] || { [ -e "$dest" ] && [ ! -f "$dest" ]; }; then
+        rm -f "$tmp"
+        echo "ERROR: destination '$dest' became a non-regular path before publish" >&2
         return 1
     fi
     if ! mv -f "$tmp" "$dest"; then

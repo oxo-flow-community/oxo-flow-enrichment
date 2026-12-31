@@ -557,11 +557,19 @@ instance, for:
 
 - **14 success runs** with exact rendered argv/flag assertions against the
   upstream command arguments and stale regular-file/marker replacement;
-- **93 failure/validation checks**: missing input, nonzero tool exit, tool exit
+- **95 failure/validation checks**: missing input, nonzero tool exit, tool exit
   0 without outputs, empty/unmarked output at every declared output position,
   corrupt/zero-byte HDF5 inputs, bare zero-byte gene input, cisTarget
-  exceptions, malformed/bare-zero/header-only plot inputs, unmarked or
-  missing pycisTarget aggregate side inputs, and guard errors;
+  exceptions, malformed/bare-zero/header-only plot inputs, and
+  missing/bare-zero/header-only pycisTarget aggregate side inputs;
+- **14 input-inside-output guard-collision checks** (counted separately from
+  failure/validation checks): output and marker sentinels are preserved and
+  the tool is never invoked;
+- **17 shell-helper probes**: defensive helper branches (invalid marker header,
+  `require_nonempty`, input-inside-output and output-inside-input-directory
+  guards, symlink-loop bound, missing staged source, destination-directory
+  publish rejection, injected `cp`/`chmod`/`mv` failures with temp cleanup,
+  and successful publish content/mode);
 - **22 legitimate edge-branch runs**: process_results zero-row + nonempty
   rerun, RcisTarget zero-row + rerun, marked-empty genes/background and
   zero-overlap, marked-empty plot input, aggregate all-marked-empty + rerun,
@@ -585,8 +593,12 @@ with deterministic stub wrapper outputs and the script-level branches
 (numeric, empty/corrupt edge and malformed-input checks) skip with an explicit
 message (the same policy as the other branch tests); the success, failure,
 guard, stale-shape and mutation counts above reflect a runtime with pandas
-and R, while a host without them runs 14 success, 66 failure, 0 edge, 28 stale
-and 64 mutation checks with 12 deterministic wrapper fallbacks. CI installs
+and R, while a host without them runs 14 success, 66 failure, 0 edge, 28 stale,
+14 guard, 17 helper-probe and 64 mutation checks with 12 deterministic wrapper
+fallbacks. Multi-output publish is sequential: a mid-publish I/O failure
+exits nonzero with earlier files left in place (a rerun clears and republishes
+all), and `aggregate.py` publishes its main table then side outputs without a
+cross-file transaction. CI installs
 Python/pandas and R so the script and engine branch tests execute;
 the full ggplot2 rendering tests run when the R plotting dependencies are
 installed. These tests do not make the optional motif branches end-to-end

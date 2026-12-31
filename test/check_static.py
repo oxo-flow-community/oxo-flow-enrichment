@@ -1338,8 +1338,8 @@ def check_gated_shell_hardening():
         check("legitimate empty result" in helper,
               "result_shell.sh marker header missing")
         helper_rm = len(re.findall(r"^\s*rm\s+", helper, re.M))
-        check(helper_rm == 6,
-              "result_shell.sh rm calls changed unexpectedly (%d, expected 6)" % helper_rm)
+        check(helper_rm == 7,
+              "result_shell.sh rm calls changed unexpectedly (%d, expected 7)" % helper_rm)
         check(re.search(r"^\s*trap\s", helper, re.M) is None,
               "result_shell.sh must not install a trap itself (caller owns scratch)")
     marker_strings = set()

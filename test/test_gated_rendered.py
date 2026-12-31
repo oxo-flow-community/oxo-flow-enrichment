@@ -28,6 +28,7 @@ import io
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -46,6 +47,7 @@ STATS = {
     "guards": 0,
     "mutations": 0,
     "mutations_detected": 0,
+    "helper_probes": 0,
     "real_python": 0,
     "real_r_plot": 0,
     "real_r_rcis": 0,
@@ -313,11 +315,13 @@ if os.environ.get("STUB_TOOL_FAKE_SUCCESS") == "1" and argv:
                     "motif_a,TF1,0.123,4.5,7,motif_a(TF1)\n"
                     "motif_b,TF2,0.456,5.5,3,motif_b(TF2)\n" % term)
         write_paths([out_hits],
-                    "database,region_set,region,motif\n"
-                    "db1;db2,r1,chr1:1-100,motif_a\n")
+                    ",database,region_set\n"
+                    "motif_a,chr1:1-100;chr2:1-100,chr1:1-100\n"
+                    "motif_b,chr3:1-100,chr3:1-100\n")
         write_paths([out_cist],
-                    "database,region_set,TF,motif\n"
-                    "db1,r1,TF1,motif_a\n")
+                    ",database,region_set\n"
+                    "TF1_(2r),chr1:1-100;chr2:1-100,chr1:1-100;chr2:1-100\n"
+                    "TF2_(1r),chr3:1-100,chr3:1-100\n")
         sys.exit(0)
     if base == "aggregate.py" and "--out" in argv:
         out_idx = argv.index("--out")
@@ -330,21 +334,23 @@ if os.environ.get("STUB_TOOL_FAKE_SUCCESS") == "1" and argv:
         tool = argv[argv.index("--tool") + 1] if "--tool" in argv else ""
         db = argv[argv.index("--db") + 1] if "--db" in argv else "db"
         rows = []
-        side = []
+        side_hits = []
+        side_cist = []
         for p in inputs:
             name = os.path.basename(p).replace("_%s.csv" % db, "")
             if tool == "pycisTarget":
                 rows.append("motif_a,TF1,0.123,4.5,motif_a(TF1),%s\n" % name)
-                side.append("db1,r1,chr1:1-100,motif_a,%s\n" % name)
+                side_hits.append("motif_a,chr1:1-100;chr2:1-100,chr1:1-100,%s\n" % name)
+                side_cist.append("TF1_(2r),chr1:1-100;chr2:1-100,chr1:1-100;chr2:1-100,%s\n" % name)
             else:
                 rows.append("motif_a,TF1,0.123,4.5,motif_a (TF1),%s\n" % name)
         if tool == "pycisTarget":
             header = "motif,Direct_annot,AUC,NES,description,name\n"
             write_paths([out], header + "".join(rows))
             write_paths([out.replace(".csv", ".motif_hits.csv")],
-                        "database,region_set,region,motif,name\n" + "".join(side))
+                        ",database,region_set,name\n" + "".join(side_hits))
             write_paths([out.replace(".csv", ".cistromes.csv")],
-                        "database,region_set,TF,motif,name\n" + "".join(side))
+                        ",database,region_set,name\n" + "".join(side_cist))
         else:
             header = "motif,TF_highConf,AUC,NES,description,name\n"
             write_paths([out], header + "".join(rows))
@@ -548,18 +554,16 @@ def read_hdf5(path):
             cols = info.get("columns", ["Direct_annot", "AUC", "NES", "nEnrGenes"])
             df = pd.DataFrame({c: [] for c in cols}, index=pd.Index([], name="motif"))
         g.motif_enrichment = df
-        hits = info.get("motif_hits", [])
-        cist = info.get("cistromes", [])
-        if isinstance(hits, dict):
-            g.motif_hits = hits
-        else:
-            g.motif_hits = hits if hits else {
-                "database": [], "region_set": [], "region": [], "motif": []}
-        if isinstance(cist, dict):
-            g.cistromes = cist
-        else:
-            g.cistromes = cist if cist else {
-                "database": [], "region_set": [], "TF": [], "motif": []}
+        # Mirror pycistarget v1.1 input_output.read_hdf5/_read_region_lists:
+        # nested dict-of-lists keyed by database/region_set, then name -> regions.
+        for attr in ("motif_hits", "cistromes"):
+            value = info.get(attr, {})
+            if not (isinstance(value, dict)
+                    and set(value.keys()) == {"database", "region_set"}
+                    and all(isinstance(v, dict) for v in value.values())):
+                raise ValueError("stub HDF5 %s has non-pycistarget shape: %r" % (
+                    attr, value))
+            setattr(g, attr, value)
         out[region] = g
     return out
 '''
@@ -866,8 +870,8 @@ class Suite:
             data = {"regions": {region: {
                 "columns": ["Direct_annot", "AUC", "NES", "nEnrGenes"],
                 "motif_enrichment": [],
-                "motif_hits": {"database": [], "region_set": [], "region": [], "motif": []},
-                "cistromes": {"database": [], "region_set": [], "TF": [], "motif": []},
+                "motif_hits": {"database": {}, "region_set": {}},
+                "cistromes": {"database": {}, "region_set": {}},
             }}}
         elif variant == "corrupt":
             data = {"mode": "raise"}
@@ -879,14 +883,31 @@ class Suite:
                     {"motif": "motif_b", "Direct_annot": "TF2", "AUC": 0.456,
                      "NES": 5.5, "nEnrGenes": 3},
                 ],
-                "motif_hits": [
-                    {"database": ["db1", "db2"], "region_set": ["r1"],
-                     "region": "chr1:1-100", "motif": "motif_a"},
-                ],
-                "cistromes": [
-                    {"database": ["db1"], "region_set": ["r1"],
-                     "TF": "TF1", "motif": "motif_a"},
-                ],
+                # Real pycistarget v1.1 shape: each analysis group is
+                # {"database": {motif_or_cistrome: [regions]},
+                #  "region_set": {motif_or_cistrome: [regions]}}.  Each key
+                # becomes a CSV row; columns are only index + database +
+                # region_set.
+                "motif_hits": {
+                    "database": {
+                        "motif_a": ["chr1:1-100", "chr2:1-100"],
+                        "motif_b": ["chr3:1-100"],
+                    },
+                    "region_set": {
+                        "motif_a": ["chr1:1-100"],
+                        "motif_b": ["chr3:1-100"],
+                    },
+                },
+                "cistromes": {
+                    "database": {
+                        "TF1_(2r)": ["chr1:1-100", "chr2:1-100"],
+                        "TF2_(1r)": ["chr3:1-100"],
+                    },
+                    "region_set": {
+                        "TF1_(2r)": ["chr1:1-100", "chr2:1-100"],
+                        "TF2_(1r)": ["chr3:1-100"],
+                    },
+                },
             }}}
         path.write_text(json.dumps(data), encoding="utf-8")
 
@@ -1003,14 +1024,18 @@ class Suite:
                     encoding="utf-8")
             if inst["kind"] == "aggregate_pyci" and variant != "missing_side":
                 side[0].write_text(
-                    "database,region_set,region,motif\n"
-                    "db1;db2,r1,chr1:1-100,motif_a\n", encoding="utf-8")
+                    ",database,region_set\n"
+                    "motif_a,db1;db2,chr1:1-100\n", encoding="utf-8")
                 side[1].write_text(
-                    "database,region_set,TF,motif\n"
-                    "db1,r1,TF1,motif_a\n", encoding="utf-8")
+                    ",database,region_set\n"
+                    "TF1_(2r),db1,chr1:1-100\n", encoding="utf-8")
             elif inst["kind"] == "aggregate_pyci" and variant == "missing_side":
                 for sp in side:
                     remove_any(sp)
+            if inst["kind"] == "aggregate_pyci" and variant == "side_bare_zero":
+                side[0].write_bytes(b"")
+            elif inst["kind"] == "aggregate_pyci" and variant == "side_header_only":
+                side[0].write_text("database,region_set\n", encoding="utf-8")
 
     def _write_visualize_input(self, inst, variant):
         path = inst["inputs"][0]
@@ -1205,11 +1230,32 @@ def assert_process_content(inst):
         check(abs(float(rows[1].get("NES", "nan")) - 5.5) < 1e-9,
               "%s second row NES wrong: %r" % (inst["name"], rows[1]))
     hrows = read_rows(hits)
-    check(len(hrows) == 1 and "db1;db2" in hrows[0].get("database", ""),
-          "%s motif hits output wrong: %r" % (inst["name"], hrows))
+    check(len(hrows) == 2, "%s expected 2 motif-hit rows, got %d: %r" % (
+        inst["name"], len(hrows), hrows))
+    if hrows:
+        check(set(hrows[0].keys()) == {"", "database", "region_set"},
+              "%s motif hits CSV columns do not mirror pycistarget output: %r" % (
+                  inst["name"], sorted(hrows[0].keys())))
+        hmap = {r.get("", ""): r for r in hrows}
+        check(hmap.get("motif_a", {}).get("database") == "chr1:1-100;chr2:1-100"
+              and hmap.get("motif_a", {}).get("region_set") == "chr1:1-100"
+              and hmap.get("motif_b", {}).get("database") == "chr3:1-100"
+              and hmap.get("motif_b", {}).get("region_set") == "chr3:1-100",
+              "%s motif hits content wrong: %r" % (inst["name"], hrows))
     crows = read_rows(cist)
-    check(len(crows) == 1 and crows[0].get("TF") == "TF1",
-          "%s cistromes output wrong: %r" % (inst["name"], crows))
+    check(len(crows) == 2, "%s expected 2 cistrome rows, got %d: %r" % (
+        inst["name"], len(crows), crows))
+    if crows:
+        check(set(crows[0].keys()) == {"", "database", "region_set"},
+              "%s cistromes CSV columns do not mirror pycistarget output: %r" % (
+                  inst["name"], sorted(crows[0].keys())))
+        cmap = {r.get("", ""): r for r in crows}
+        check(cmap.get("TF1_(2r)", {}).get("database") == "chr1:1-100;chr2:1-100"
+              and cmap.get("TF1_(2r)", {}).get("region_set")
+              == "chr1:1-100;chr2:1-100"
+              and cmap.get("TF2_(1r)", {}).get("database") == "chr3:1-100"
+              and cmap.get("TF2_(1r)", {}).get("region_set") == "chr3:1-100",
+              "%s cistromes content wrong: %r" % (inst["name"], crows))
 
 
 def assert_rcis_content(inst, suite, log_path):
@@ -1275,8 +1321,140 @@ def assert_aggregate_content(inst):
         check(len(hrows) == 2 and sorted(r.get("name", "") for r in hrows)
               == ["Bcell_open_regions", "Ery_open_regions"],
               "%s aggregate motif-hits side output wrong: %r" % (inst["name"], hrows))
-        check(len(crows) == 2 and all(r.get("TF") == "TF1" for r in crows),
+        check(all(r.get("database") == "db1;db2"
+                  and r.get("region_set") == "chr1:1-100" for r in hrows),
+              "%s aggregate motif-hits columns/content wrong: %r" % (inst["name"], hrows))
+        check(len(crows) == 2 and all(r.get("database") == "db1"
+                                      and r.get("region_set") == "chr1:1-100"
+                                      for r in crows),
               "%s aggregate cistromes side output wrong: %r" % (inst["name"], crows))
+
+
+def test_result_shell_helpers(suite):
+    """Probe defensive helper branches not reached by ordinary rule runs."""
+    helper = shlex.quote(str(SCRIPTS / "result_shell.sh"))
+    root = suite.root / "helper-probes"
+    root.mkdir(parents=True, exist_ok=True)
+
+    def q(path):
+        return shlex.quote(str(path))
+
+    def bash(body, env=None):
+        script = "set -euo pipefail\n. %s\n%s" % (helper, body)
+        return run_cmd(["bash", "-c", script], env=env, timeout=60)
+
+    def probe(cond, msg):
+        STATS["helper_probes"] += 1
+        check(cond, "result_shell helper probe: " + msg)
+
+    # validate_declared_output: nonempty, missing, unmarked zero, invalid
+    # marker header, valid marker, require_nonempty.
+    p_ok = root / "validate-ok.csv"
+    p_ok.write_text("data\n", encoding="utf-8")
+    pr = bash("validate_declared_output %s" % q(p_ok))
+    probe(pr.returncode == 0, "nonempty output was rejected: %s%s" % (
+        pr.stdout, pr.stderr))
+    pr = bash("validate_declared_output %s" % q(root / "validate-missing.csv"))
+    probe(pr.returncode != 0, "missing output was accepted")
+    p_zero = root / "validate-zero.csv"
+    p_zero.write_bytes(b"")
+    pr = bash("validate_declared_output %s" % q(p_zero))
+    probe(pr.returncode != 0 and "without a legitimate-empty marker" in pr.stderr,
+          "unmarked zero-byte output was accepted: %s%s" % (pr.stdout, pr.stderr))
+    mk = marker(p_zero)
+    mk.write_text("wrong-header\n", encoding="utf-8")
+    pr = bash("validate_declared_output %s" % q(p_zero))
+    probe(pr.returncode != 0 and "invalid header" in pr.stderr,
+          "invalid marker header was accepted: %s%s" % (pr.stdout, pr.stderr))
+    write_marker(p_zero, "helper probe")
+    pr = bash("validate_declared_output %s" % q(p_zero))
+    probe(pr.returncode == 0, "valid marked-empty output was rejected: %s%s" % (
+        pr.stdout, pr.stderr))
+    pr = bash("validate_declared_output %s 1" % q(p_zero))
+    probe(pr.returncode != 0 and "non-empty output required" in pr.stderr,
+          "require_nonempty accepted marked-empty output: %s%s" % (
+              pr.stdout, pr.stderr))
+
+    # guard_input_inside_output: strict input-inside-output, output-inside-
+    # input-directory, and normal distinct paths.
+    gout = root / "guard-out-dir"
+    gout.mkdir(parents=True, exist_ok=True)
+    gin = gout / "input.bed"
+    gin.write_text("chr1\n", encoding="utf-8")
+    pr = bash("guard_input_inside_output %s %s" % (q(gin), q(gout)))
+    probe(pr.returncode != 0 and "lies inside declared output path" in pr.stderr,
+          "input inside output directory was accepted: %s%s" % (pr.stdout, pr.stderr))
+    gindir = root / "guard-input-dir"
+    gindir.mkdir(parents=True, exist_ok=True)
+    gout_inside = gindir / "out.csv"
+    pr = bash("guard_input_inside_output %s %s" % (q(gindir), q(gout_inside)))
+    probe(pr.returncode != 0 and "lies inside input directory" in pr.stderr,
+          "output inside input directory was accepted: %s%s" % (pr.stdout, pr.stderr))
+    gother = root / "guard-other"
+    gother.mkdir(parents=True, exist_ok=True)
+    pr = bash("guard_input_inside_output %s %s" % (
+        q(gin), q(gother / "out.csv")))
+    probe(pr.returncode == 0, "distinct input/output paths were rejected: %s%s" % (
+        pr.stdout, pr.stderr))
+
+    # stage_canonical must fail closed on a symlink loop rather than returning
+    # an unresolved path after the hop bound.
+    loopdir = root / "loop"
+    loopdir.mkdir(parents=True, exist_ok=True)
+    a, b = loopdir / "a", loopdir / "b"
+    os.symlink("b", str(a))
+    os.symlink("a", str(b))
+    pr = bash("stage_canonical %s" % q(a))
+    probe(pr.returncode != 0 and "cannot resolve path" in pr.stderr,
+          "symlink loop was not rejected: %s%s" % (pr.stdout, pr.stderr))
+    pr = bash("guard_input_inside_output %s %s" % (q(a), q(gother / "out.csv")))
+    probe(pr.returncode != 0 and "cannot resolve input path" in pr.stderr,
+          "guard accepted symlink-loop input: %s%s" % (pr.stdout, pr.stderr))
+
+    # publish_staged_file: missing source, pre-existing destination directory,
+    # and injected cp/chmod/mv failures must fail closed and leave no temp.
+    src = root / "publish-src.txt"
+    src.write_text("NEW-CONTENT\n", encoding="utf-8")
+    pr = bash("publish_staged_file %s %s" % (
+        q(root / "publish-missing-src.txt"), q(root / "pub-missing" / "out.csv")))
+    probe(pr.returncode != 0 and "missing or not a regular file" in pr.stderr,
+          "missing staged source was accepted: %s%s" % (pr.stdout, pr.stderr))
+    dest_dir = root / "publish-dest-dir"
+    dest_dir.mkdir(parents=True, exist_ok=True)
+    keep = dest_dir / "keep.txt"
+    keep.write_text("KEEP\n", encoding="utf-8")
+    pr = bash("publish_staged_file %s %s" % (q(src), q(dest_dir)))
+    probe(pr.returncode != 0 and "not a regular file" in pr.stderr
+          and keep.is_file()
+          and not list(dest_dir.glob(".publish.*"))
+          and not list(dest_dir.glob(".*.publish.*")),
+          "destination-directory publish did not fail cleanly: %s%s files=%r" % (
+              pr.stdout, pr.stderr, sorted(x.name for x in dest_dir.iterdir())))
+
+    for tool in ("cp", "chmod", "mv"):
+        wbin = root / ("badbin-" + tool)
+        wbin.mkdir(parents=True, exist_ok=True)
+        wrapper = wbin / tool
+        wrapper.write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
+        os.chmod(str(wrapper), 0o755)
+        pdir = root / ("pub-fail-" + tool)
+        pdir.mkdir(parents=True, exist_ok=True)
+        env = os.environ.copy()
+        env["PATH"] = str(wbin) + os.pathsep + env.get("PATH", "")
+        pr = bash("publish_staged_file %s %s" % (q(src), q(pdir / "out.csv")), env=env)
+        remaining = sorted(x.name for x in pdir.iterdir())
+        probe(pr.returncode != 0 and "ERROR:" in pr.stderr and not remaining,
+              "publish %s failure did not fail cleanly/no-temp: rc=%d files=%r err=%s" % (
+                  tool, pr.returncode, remaining, pr.stderr[-300:]))
+
+    pdir_ok = root / "pub-ok"
+    dest_ok = pdir_ok / "out.csv"
+    pr = bash("publish_staged_file %s %s" % (q(src), q(dest_ok)))
+    probe(pr.returncode == 0 and dest_ok.read_text(encoding="utf-8") == "NEW-CONTENT\n"
+          and (dest_ok.stat().st_mode & 0o777) == 0o644
+          and sorted(x.name for x in pdir_ok.iterdir()) == ["out.csv"],
+          "successful publish wrong content/mode/temp: rc=%d files=%r" % (
+              pr.returncode, sorted(x.name for x in pdir_ok.iterdir())))
 
 
 def test_success(suite, inst):
@@ -1635,7 +1813,8 @@ def test_aggregate_edges_and_corruption(suite, inst):
     STATS["edges"] += 1
     failure_variants = ["unmarked_zero", "header_only"]
     if inst["kind"] == "aggregate_pyci":
-        failure_variants.append("missing_side")
+        failure_variants.extend(["missing_side", "side_bare_zero",
+                                 "side_header_only"])
     for variant in failure_variants:
         suite.prepare_inputs(inst, variant)
         clear_declared(outs)
@@ -1777,6 +1956,7 @@ def main():
         return 0
     suite = Suite(oxo)
     try:
+        test_result_shell_helpers(suite)
         if not suite.instances:
             check(False, "no gated instances rendered")
         for inst in suite.instances:
