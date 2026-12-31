@@ -208,7 +208,7 @@ def test_pycistarget_branch_and_stub_execution():
                 env["STUB_PYCISTARGET_FAIL"] = "1"
             if record.exists():
                 record.unlink()
-            proc = subprocess.run(entry["command"], shell=True, cwd=str(ROOT), env=env,
+            proc = subprocess.run(["bash", "-c", entry["command"]], cwd=str(ROOT), env=env,
                                   stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
             rec = json.loads(record.read_text(encoding="utf-8")) if record.exists() else None
             return proc, rec, outputs
@@ -228,8 +228,11 @@ def test_pycistarget_branch_and_stub_execution():
                   "pycisTarget BED argument wrong: %r" % rec.get("bed_fname"))
             check(rec.get("name"), "pycisTarget --name missing")
             check(rec.get("write_html") is True, "pycisTarget --write_html missing")
-            check("custom_label" in rec.get("output_folder", ""),
-                  "pycisTarget output folder lacks label: %r" % rec.get("output_folder"))
+            scratch = Path(rec.get("output_folder", ""))
+            check(scratch.name.startswith("pycisTarget."),
+                  "pycisTarget output folder is not a per-rule scratch dir: %r" % str(scratch))
+            check(not scratch.exists(),
+                  "pycisTarget scratch output folder was not cleaned: %r" % str(scratch))
         for o in outputs:
             check(Path(o).exists() and Path(o).stat().st_size > 0,
                   "stub pycisTarget did not create expected output %s" % o)
@@ -356,10 +359,11 @@ if os.environ.get("STUB_PYCISTARGET_RECORD"):
 if os.environ.get("STUB_PYCISTARGET_FAIL") == "1":
     sys.stderr.write("stub pycistarget forced failure\n")
     sys.exit(1)
-for path in json.loads(os.environ.get("STUB_PYCISTARGET_OUTPUTS", "[]")):
-    parent = os.path.dirname(path)
-    if parent:
-        os.makedirs(parent, exist_ok=True)
+outdir = args.output_folder
+os.makedirs(outdir, exist_ok=True)
+name = args.name or "stub"
+for ext in (".hdf5", ".html"):
+    path = os.path.join(outdir, "motif_enrichment_cistarget_%s%s" % (name, ext))
     with open(path, "w") as fh:
         fh.write("stub-output\n")
 sys.exit(0)

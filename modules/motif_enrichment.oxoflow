@@ -37,23 +37,46 @@ output = [
 ]
 when = 'config.pycistarget_db != "" && config.path_to_motif_annotations != ""'
 shell = """
-pycistarget cistarget \
-    --cistarget_db_fname {input[1]} \
-    --bed_fname {input[0]} \
-    --output_folder $(dirname {output[0]}) \
+set -euo pipefail
+. scripts/result_shell.sh
+tmp=$(mktemp -d "${TMPDIR:-/tmp}/pycisTarget.{region_set}.XXXXXX")
+cleanup() { rm -rf "$tmp"; }
+trap cleanup EXIT
+OUT_HDF5="{output[0]}"
+OUT_HTML="{output[1]}"
+mkdir -p "$(dirname "$OUT_HDF5")"
+for inp in "{input[0]}" "{input[1]}" "{input[2]}"; do guard_input_inside_output "$inp" "$OUT_HDF5" "$OUT_HTML"; done
+clear_declared_output "$OUT_HDF5"
+clear_declared_output "$OUT_HTML"
+if ! TMPDIR="$tmp" pycistarget cistarget \
+    --cistarget_db_fname "{input[1]}" \
+    --bed_fname "{input[0]}" \
+    --output_folder "$tmp" \
     --fr_overlap_w_ctx_db {config.pycistarget_fraction_overlap_w_cistarget_database} \
     --auc_threshold {config.pycistarget_auc_threshold} \
     --nes_threshold {config.pycistarget_nes_threshold} \
     --rank_threshold {config.pycistarget_rank_threshold} \
-    --path_to_motif_annotations {input[2]} \
+    --path_to_motif_annotations "{input[2]}" \
     --annotation_version {config.pycistarget_annotation_version} \
     --annotations_to_use {config.pycistarget_annotations_to_use} \
     --motif_similarity_fdr {config.pycistarget_motif_similarity_fdr} \
     --orthologous_identity_threshold {config.pycistarget_orthologous_identity_threshold} \
     --species {config.species} \
-    --name {region_set} \
+    --name "{region_set}" \
     --output_mode 'hdf5' \
-    --write_html || { echo "ERROR: region TFBS motif enrichment (pycisTarget) failed for {region_set}; no outputs written (fail-closed; upstream error wrapper removed)" >&2; exit 1; }
+    --write_html
+then
+    echo "ERROR: region TFBS motif enrichment (pycisTarget) failed for {region_set}; no outputs published (fail-closed; upstream error wrapper removed)" >&2
+    exit 1
+fi
+STAGED_HDF5="$tmp/motif_enrichment_cistarget_{region_set}.hdf5"
+STAGED_HTML="$tmp/motif_enrichment_cistarget_{region_set}.html"
+validate_declared_output "$STAGED_HDF5" 1
+validate_declared_output "$STAGED_HTML" 1
+publish_staged_file "$STAGED_HDF5" "$OUT_HDF5"
+publish_staged_file "$STAGED_HTML" "$OUT_HTML"
+validate_declared_output "$OUT_HDF5" 1
+validate_declared_output "$OUT_HTML" 1
 """
 log = "logs/rules/region_enrichment_analysis_pycisTarget_{region_set}_{config.pycistarget_db_label}.log"
 tags = ["pycisTarget", "motif-enrichment"]
@@ -79,7 +102,25 @@ output = [
     "{config.result_path}/{region_set}/pycisTarget/{config.pycistarget_db_label}/{region_set}_{config.pycistarget_db_label}.motif_hits.csv",
     "{config.result_path}/{region_set}/pycisTarget/{config.pycistarget_db_label}/{region_set}_{config.pycistarget_db_label}.cistromes.csv",
 ]
-shell = "python scripts/process_results_pycisTarget.py {input[0]} {output[0]} {output[1]} {output[2]} {region_set} {config.pycistarget_term_col}"
+shell = """
+set -euo pipefail
+. scripts/result_shell.sh
+tmp=$(mktemp -d "${TMPDIR:-/tmp}/process_results_pycisTarget.{region_set}.XXXXXX")
+cleanup() { rm -rf "$tmp"; }
+trap cleanup EXIT
+OUT_MAIN="{output[0]}"
+OUT_HITS="{output[1]}"
+OUT_CIST="{output[2]}"
+mkdir -p "$(dirname "$OUT_MAIN")"
+guard_input_inside_output "{input[0]}" "$OUT_MAIN" "$OUT_HITS" "$OUT_CIST"
+clear_declared_output "$OUT_MAIN"
+clear_declared_output "$OUT_HITS"
+clear_declared_output "$OUT_CIST"
+TMPDIR="$tmp" python scripts/process_results_pycisTarget.py "{input[0]}" "$OUT_MAIN" "$OUT_HITS" "$OUT_CIST" "{region_set}" "{config.pycistarget_term_col}"
+validate_declared_output "$OUT_MAIN"
+validate_declared_output "$OUT_HITS"
+validate_declared_output "$OUT_CIST"
+"""
 log = "logs/rules/process_results_pycisTarget_{region_set}_{config.pycistarget_db_label}.log"
 tags = ["pycisTarget", "motif-enrichment"]
 
@@ -101,7 +142,22 @@ input = [
     "{config.rcistarget_motif_annot}",
 ]
 output = ["{config.result_path}/{region_set}/RcisTarget/hg38_500bp_up_100bp_down_v10clust/{region_set}_hg38_500bp_up_100bp_down_v10clust.csv"]
-shell = "Rscript scripts/gene_enrichment_analysis_RcisTarget.R {input[0]} {input[1]} {input[2]} {input[3]} {output[0]} {region_set} {config.rcistarget_motifAnnot_highConfCat} {config.rcistarget_motifAnnot_lowConfCat} {config.rcistarget_nesThreshold} {config.rcistarget_aucMaxRank_factor} {config.rcistarget_geneErnMethod} {config.rcistarget_geneErnMaxRank} {threads}"
+shell = """
+set -euo pipefail
+. scripts/result_shell.sh
+tmp=$(mktemp -d "${TMPDIR:-/tmp}/RcisTarget.{region_set}.XXXXXX")
+cleanup() { rm -rf "$tmp"; }
+trap cleanup EXIT
+OUT="{output[0]}"
+mkdir -p "$(dirname "$OUT")"
+guard_input_inside_output "{input[0]}" "$OUT"
+guard_input_inside_output "{input[1]}" "$OUT"
+guard_input_inside_output "{input[2]}" "$OUT"
+guard_input_inside_output "{input[3]}" "$OUT"
+clear_declared_output "$OUT"
+TMPDIR="$tmp" Rscript scripts/gene_enrichment_analysis_RcisTarget.R "{input[0]}" "{input[1]}" "{input[2]}" "{input[3]}" "$OUT" "{region_set}" "{config.rcistarget_motifAnnot_highConfCat}" "{config.rcistarget_motifAnnot_lowConfCat}" "{config.rcistarget_nesThreshold}" "{config.rcistarget_aucMaxRank_factor}" "{config.rcistarget_geneErnMethod}" "{config.rcistarget_geneErnMaxRank}" {threads}
+validate_declared_output "$OUT"
+"""
 log = "logs/rules/gene_motif_enrichment_analysis_RcisTarget_{region_set}_hg38_500bp_up_100bp_down_v10clust.log"
 tags = ["RcisTarget", "motif-enrichment"]
 
