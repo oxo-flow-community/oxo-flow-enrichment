@@ -266,7 +266,9 @@ Optional branches add only their own subdirectories when enabled:
 
 - `pycisTarget`: `{region_set}/pycisTarget/{pycisTarget_db_label}/` HDF5, HTML,
   `*_<label>.csv`, `*.motif_hits.csv`, `*.cistromes.csv`, PNG, plus
-  `ATAC/pycisTarget/{label}/` aggregates and summary plots.
+  `ATAC/pycisTarget/{label}/` aggregates and summary plots. The aggregate rule
+  declares all three outputs: `ATAC_<label>_all.csv`,
+  `ATAC_<label>_all.motif_hits.csv`, and `ATAC_<label>_all.cistromes.csv`.
 - `RcisTarget`: `{region_set}/RcisTarget/hg38_500bp_up_100bp_down_v10clust/`
   CSV + PNG, plus `ATAC/RcisTarget/...` aggregates and summary plots.
 
@@ -474,6 +476,20 @@ region-set fan-out; see `metadata.json` excluded items.
   as intentional empty-result paths (they print a message and write the
   marked empty result; downstream message plots and empty aggregates handle
   it); they are not used for tool errors.
+- **Optional motif rule shells share fail-closed hardening.** Every gated
+  pycisTarget/RcisTarget rule (`modules/motif_enrichment.oxoflow`,
+  `modules/plots.oxoflow`, `modules/aggregate.oxoflow`,
+  `modules/visualize.oxoflow`) runs under `set -euo pipefail`, sources
+  `scripts/result_shell.sh`, creates a per-rule/per-instance `mktemp -d`
+  scratch directory under `${TMPDIR:-/tmp}` with a function-form `cleanup()`
+  `EXIT` trap, refuses to clear outputs when an input equals or lies inside a
+  declared output, shape-safely clears only its own declared outputs and
+  `.empty` markers (regular files, directories, and symlinks), validates
+  published outputs fail-closed, and publishes staged tool outputs atomically
+  without nested moves. The pycisTarget aggregate rule declares and validates
+  its side outputs (`*.motif_hits.csv`, `*.cistromes.csv`), and
+  `aggregate.py` loads/validates pycisTarget side inputs before publishing the
+  main table so a missing side input cannot leave a partial aggregate.
 - **Static blocks instead of dynamic fan-out.** Upstream builds rules from
   `annotation.csv` groups/feature sets and the local database dicts; the port
   encodes the default demo's groups (`ATAC`, `RNA`) and databases
@@ -511,7 +527,8 @@ static checks (`test/check_static.py`: documentation/metadata claims and
 static-block scope, Markdown table validity, config/threshold/log/output
 semantics tied to script behavior, fixture paths/no duplicate fixtures,
 `config/config.yaml` mirror drift, pycisTarget/RcisTarget fail-closed
-semantics, and env pin coverage), numeric/regression tests
+semantics, the shared gated-shell hardening pattern/helper/marker-header
+sync, and env pin coverage), numeric/regression tests
 (`test/test_numeric.py`, plus base-R
 tests in `test/test_lola_or.R` and `test/test_plot_overlap.R` when `Rscript`
 is available: LOLA Fisher odds-ratio fixture, two-run nonempty→empty output
@@ -524,14 +541,58 @@ empty-input, zero-overlap/fail-closed, and malformed-input branches; GREAT
 association-mapping modes and overview_plot row/column clustering, caps and
 threshold scope are exercised through stubbed R packages and plot-data
 capture; the pycisTarget aggregator branch is covered in `test_numeric.py`),
-and gated engine-plan tests (`test/test_gated_engine.py`: dry-run with
+gated engine-plan tests (`test/test_gated_engine.py`: dry-run with
 default-off branches disabled/enabled, configured DB label/paths/annotations,
 rendered pycisTarget commands against a stub `pycistarget` CLI for success and
 fail-closed behavior, default output-tree coverage against the README, and
-rule-log location behavior against the README). CI installs Python/pandas and
-R so the script and engine branch tests execute; the full ggplot2 rendering
-test runs when ggplot2/data.table are installed (these tests skip with an
-explicit message when an optional runtime is absent).
+rule-log location behavior against the README), and rendered gated-shell
+tests (`test/test_gated_rendered.py`).
+
+`test/test_gated_rendered.py` renders the production shells from an enabled
+dry-run plan and executes all **14 gated rule instances** (2 region pycisTarget,
+2 process_results_pycisTarget, 2 RcisTarget, 2 pycisTarget plots, 2 RcisTarget
+plots, 1 pycisTarget aggregate, 1 RcisTarget aggregate, 1 pycisTarget summary,
+1 RcisTarget summary). Every instance is exercised, not just the first scatter
+instance, for:
+
+- **14 success runs** with exact rendered argv/flag assertions against the
+  upstream command arguments and stale regular-file/marker replacement;
+- **93 failure/validation checks**: missing input, nonzero tool exit, tool exit
+  0 without outputs, empty/unmarked output at every declared output position,
+  corrupt/zero-byte HDF5 inputs, bare zero-byte gene input, cisTarget
+  exceptions, malformed/bare-zero/header-only plot inputs, unmarked or
+  missing pycisTarget aggregate side inputs, and guard errors;
+- **22 legitimate edge-branch runs**: process_results zero-row + nonempty
+  rerun, RcisTarget zero-row + rerun, marked-empty genes/background and
+  zero-overlap, marked-empty plot input, aggregate all-marked-empty + rerun,
+  and overview marked-empty/single-query/no-significant-term message plots;
+- **28 stale-shape checks** (2 per instance): directory- and symlink-shaped
+  stale outputs/markers are cleared without following symlink targets;
+- **64 mutation self-tests**: per instance the guard, clear-output, output
+  validation, and `EXIT`-trap cleanup lines are individually removed from the
+  rendered shell and the test asserts the mutation is detected; the 8 staged
+  rules also mutate `publish_staged_file` removal. A mutation suite therefore
+  proves each guard is load-bearing rather than merely present.
+
+`pycistarget` is replaced by a deterministic argparse-compatible stub CLI and
+RcisTarget by a deterministic stub R package; the real Python/R scripts are
+executed when pandas and R (ggplot2/data.table/reshape2/pheatmap plus base R)
+are available, with numeric/content assertions for CSV rows, RcisTarget stub
+parameters (`nesThreshold=3`, `aucMaxRank=0.05*ncol`, `geneErnMethod`,
+`geneErnMaxRank`, annotation categories), aggregate NES preservation, and PNG
+signatures. When a real runtime is unavailable the rendered shells still run
+with deterministic stub wrapper outputs and the script-level branches
+(numeric, empty/corrupt edge and malformed-input checks) skip with an explicit
+message (the same policy as the other branch tests); the success, failure,
+guard, stale-shape and mutation counts above reflect a runtime with pandas
+and R, while a host without them runs 14 success, 66 failure, 0 edge, 28 stale
+and 64 mutation checks with 12 deterministic wrapper fallbacks. CI installs
+Python/pandas and R so the script and engine branch tests execute;
+the full ggplot2 rendering tests run when the R plotting dependencies are
+installed. These tests do not make the optional motif branches end-to-end
+live-verified: they execute rendered production shells and real scripts
+against deterministic stubs/fixtures, while live runs still require the
+user-provided pycisTarget/RcisTarget databases and annotations.
 
 ## Troubleshooting
 
