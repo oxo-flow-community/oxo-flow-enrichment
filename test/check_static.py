@@ -1319,6 +1319,117 @@ def check_fail_closed():
           "RcisTarget still creates bare zero-byte outputs without markers")
 
 
+def check_gated_shell_hardening():
+    """Every optional motif rule must use the shared fail-closed shell pattern.
+
+    The rendered-shell test/test_gated_rendered.py executes the same guards and
+    mutation self-tests; this static check fails fast when an edit drops a
+    helper call from a rule template (including without an engine binary).
+    """
+    helper_path = ROOT / "scripts" / "result_shell.sh"
+    check(helper_path.is_file(), "scripts/result_shell.sh missing")
+    if helper_path.is_file():
+        helper = helper_path.read_text(encoding="utf-8")
+        for fn in ("stage_canonical", "remove_path_shape_safe",
+                   "clear_declared_output", "guard_input_inside_output",
+                   "publish_staged_file", "validate_declared_output"):
+            check(re.search(r"^%s\(\)\s*\{" % re.escape(fn), helper, re.M) is not None,
+                  "result_shell.sh missing function %s()" % fn)
+        check("legitimate empty result" in helper,
+              "result_shell.sh marker header missing")
+        helper_rm = len(re.findall(r"^\s*rm\s+", helper, re.M))
+        check(helper_rm == 6,
+              "result_shell.sh rm calls changed unexpectedly (%d, expected 6)" % helper_rm)
+        check(re.search(r"^\s*trap\s", helper, re.M) is None,
+              "result_shell.sh must not install a trap itself (caller owns scratch)")
+    marker_strings = set()
+    for rel in ("scripts/result_io.py", "scripts/empty_result.R", "scripts/result_shell.sh"):
+        m = re.search(r'EMPTY_MARKER_HEADER\s*(?:=|<-)\s*["\']([^"\']+)["\']',
+                      text(rel))
+        check(m is not None, "EMPTY_MARKER_HEADER missing in %s" % rel)
+        if m:
+            marker_strings.add(m.group(1))
+    check(len(marker_strings) == 1,
+          "legitimate-empty marker header drift across scripts: %r" % marker_strings)
+
+    gated_names = {
+        "region_motif_enrichment_analysis_pycisTarget": "staged",
+        "process_results_pycisTarget": "direct",
+        "gene_motif_enrichment_analysis_RcisTarget": "direct",
+        "plot_enrichment_result_pycisTarget_hg38_screen_v10clust": "staged",
+        "plot_enrichment_result_RcisTarget_hg38_500bp_up_100bp_down_v10clust": "staged",
+        "aggregate_pycisTarget_hg38_screen_v10clust_ATAC": "direct",
+        "aggregate_RcisTarget_hg38_500bp_up_100bp_down_v10clust_ATAC": "direct",
+        "visualize_pycisTarget_hg38_screen_v10clust_ATAC": "staged",
+        "visualize_RcisTarget_hg38_500bp_up_100bp_down_v10clust_ATAC": "staged",
+    }
+    seen = set()
+    for rel in ("modules/motif_enrichment.oxoflow", "modules/plots.oxoflow",
+                "modules/aggregate.oxoflow", "modules/visualize.oxoflow"):
+        src = text(rel)
+        for m in re.finditer(r'\[\[rules\]\]\s*\nname = "([^"]+)".*?(?=\n\[\[rules\]\]|\Z)',
+                             src, re.S):
+            name, block = m.group(1), m.group(0)
+            if name not in gated_names:
+                continue
+            seen.add(name)
+            pattern = gated_names[name]
+            sm = re.search(r'shell = """(.*?)"""', block, re.S)
+            check(sm is not None, "%s shell block not found" % name)
+            if not sm:
+                continue
+            shell = sm.group(1)
+            for needle in ("set -euo pipefail", ". scripts/result_shell.sh",
+                           'mktemp -d "${TMPDIR:-/tmp}/',
+                           'cleanup() { rm -rf "$tmp"; }',
+                           "trap cleanup EXIT",
+                           "guard_input_inside_output",
+                           "clear_declared_output",
+                           "validate_declared_output"):
+                check(needle in shell, "%s shell missing hardening pattern %r" % (name, needle))
+            check(shell.count("rm ") == 1,
+                  "%s shell must only rm scratch in cleanup (found %d rm calls)" % (
+                      name, shell.count("rm ")))
+            check(re.search(r'\{output\[0\]\}', shell) is not None,
+                  "%s shell does not bind declared output[0]" % name)
+            if pattern == "staged":
+                check("publish_staged_file" in shell,
+                      "%s staged rule must publish via publish_staged_file" % name)
+                if name.startswith("region_motif_"):
+                    check('--output_folder "$tmp"' in shell,
+                          "%s must direct pycisTarget into scratch" % name)
+                else:
+                    check('"$STAGED' in shell,
+                          "%s must render into scratch staged paths" % name)
+            if name.startswith("aggregate_pycisTarget"):
+                for tok in (".motif_hits.csv", ".cistromes.csv",
+                            'clear_declared_output "$OUT_HITS"',
+                            'clear_declared_output "$OUT_CIST"',
+                            'validate_declared_output "$OUT_HITS"',
+                            'validate_declared_output "$OUT_CIST"'):
+                    check(tok in block or tok in shell,
+                          "%s declared side output/cleanup missing: %s" % (name, tok))
+    check(seen == set(gated_names),
+          "gated shell hardening check missed rules: %s" % sorted(set(gated_names) - seen))
+
+    agg = text("scripts/aggregate.py")
+    read_idx = agg.find("atomic_write_csv(results_all_path, result_df)")
+    check(read_idx >= 0, "aggregate.py results_all write not found")
+    if read_idx >= 0:
+        before = agg[:read_idx]
+        check("validate_result_input(hits_path" in before
+              and "validate_result_input(cistrome_path" in before,
+              "aggregate.py must validate pycisTarget side inputs before publishing results_all")
+    check("test/test_gated_rendered.py" in text("test/run.sh"),
+          "test/run.sh must execute test/test_gated_rendered.py")
+    rendered = text("test/test_gated_rendered.py")
+    for tok in ("guard_input_inside_output", "clear_declared_output",
+                "validate_declared_output", "trap cleanup EXIT",
+                "publish_staged_file", "STUB_TOOL_TOUCH_OUTPUTS"):
+        check(tok in rendered,
+              "test_gated_rendered.py missing mutation/failure scenario token %r" % tok)
+
+
 def parse_env_spec(path):
     deps = []
     in_deps = False
@@ -1481,6 +1592,7 @@ def main():
     check_usability_docs(main_cfg)
     check_fixtures()
     check_fail_closed()
+    check_gated_shell_hardening()
     check_audit_regressions(main_cfg)
     check_envs()
     if ERRORS:

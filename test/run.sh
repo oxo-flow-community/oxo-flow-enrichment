@@ -18,6 +18,9 @@ echo "==> executed branch checks (gated tool scripts via stubs; LOLA/RcisTarget/
 echo "==> gated-branch engine plan checks (default-off branches; stub pycisTarget command)"
 OXO="$OXO" "$PYTHON" test/test_gated_engine.py
 
+echo "==> rendered gated-shell checks (all 14 gated instances; success/failure/stale/guard/mutation)"
+OXO="$OXO" "$PYTHON" test/test_gated_rendered.py
+
 echo "==> validate"
 "$OXO" validate main.oxoflow
 
